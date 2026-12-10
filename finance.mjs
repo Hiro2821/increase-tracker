@@ -41,7 +41,7 @@ function periodStatus(month, bounds, retrievedDate) {
   return 'unknown';
 }
 
-export function validate(data) {
+export function validate(data, { legacyAssetCategories = false } = {}) {
   const errors = [];
   const fail = (path, reason) => errors.push(`${path} — ${reason}`);
   function obj(value, path) {
@@ -155,7 +155,11 @@ export function validate(data) {
         claimAmount = money(object(claim) ? (Object.hasOwn(claim, 'total_jpy') ? claim.total_jpy : claim.amount_jpy) : claim, claimPath);
       }
       match(claimAmount, entries && total(entries.filter(row => row.middle === claimName).map(row => row.amount)), claimPath);
-      const status = item.status ?? validation.month_status?.[item.month] ?? periodStatus(item.month, bounds, retrievedDate);
+      const declaredStatus = validation.month_status?.[item.month];
+      if (item.status != null && declaredStatus != null && item.status !== declaredStatus) {
+        fail(p + '.status', `validation.month_status.${item.month} と一致しません`);
+      }
+      const status = item.status ?? declaredStatus ?? periodStatus(item.month, bounds, retrievedDate);
       if (!['partial', 'final', 'unknown'].includes(status)) fail(p + '.status', 'partial、final、unknown のいずれかが必要です');
       const complete = balance != null && [income, expenses].every(entry =>
         entry?.total_jpy != null && entry.categories?.every(category =>
@@ -222,7 +226,11 @@ export function validate(data) {
       });
       distinct(liabilities, row => pair(row.category, row.accountName ?? row.label), 'assets.liabilities');
       const accountAmounts = accounts?.map(row => row.amount);
+      const positiveByCategory = new Map();
       if (total(accountAmounts) !== null) {
+        for (const row of accounts) {
+          if (row.amount >= 0) positiveByCategory.set(row.category, sum([positiveByCategory.get(row.category) ?? 0, row.amount]));
+        }
         match(gross, total(accountAmounts.map(n => Math.max(n, 0))), 'assets.gross_assets_jpy_calculated（口座）');
         const negative = total(accountAmounts.map(n => Math.max(-n, 0)));
         const additional = total(liabilities?.filter(row => !row.included).map(row => row.amount));
@@ -238,10 +246,8 @@ export function validate(data) {
           fail(path, '純額形式の照合には全カテゴリーと全口座の金額が必要です');
         } else {
           const netByCategory = new Map();
-          const positiveByCategory = new Map();
           for (const row of accounts) {
             netByCategory.set(row.category, sum([netByCategory.get(row.category) ?? 0, row.amount]));
-            if (row.amount >= 0) positiveByCategory.set(row.category, sum([positiveByCategory.get(row.category) ?? 0, row.amount]));
           }
           const supplied = new Map(categories.map(row => [row.label, row.amount]));
           const agrees = expected => [...new Set([...expected.keys(), ...supplied.keys()])].every(label =>
@@ -254,6 +260,12 @@ export function validate(data) {
           }
           if (!agrees(netByCategory) && !(labelled && agrees(includingAdditional))) fail(path, 'カテゴリーごとの純額が口座・負債明細と一致しません');
           categories = [...positiveByCategory].map(([label, amount]) => ({ label, amount }));
+        }
+      } else if (!legacyAssetCategories && categories && total(accountAmounts) !== null) {
+        const supplied = new Set(categories.map(row => row.label));
+        for (const row of categories) match(row.amount, positiveByCategory.get(row.label) ?? 0, `assets.by_asset_category（${row.label}）`);
+        for (const [label, amount] of positiveByCategory) {
+          if (amount > 0 && !supplied.has(label)) fail('assets.by_asset_category', `口座のカテゴリー「${label}」がありません`);
         }
       }
       match(gross, total(categories?.map(row => row.amount)), 'assets.gross_assets_jpy_calculated（カテゴリー）');
@@ -271,14 +283,15 @@ export function validate(data) {
 // Only retain fields used by the application, excluding extra Muse output.
 export function exportImport(record) {
   const a = record.assets;
+  const months = [...record.months, ...(record.retained ?? [])];
   return {
     source: record.source,
     retrieved_at: record.at,
     currency: 'JPY',
-    target_period: { months: record.months.map(entry => entry.month) },
+    target_period: { months: months.map(entry => entry.month) },
     unavailable: [],
     validation: {},
-    months: record.months.map(entry => ({
+    months: months.map(entry => ({
       month: entry.month,
       status: entry.status,
       income: entry.income,
@@ -311,27 +324,34 @@ export function claimEntries(expenses) {
 export function derive(state) {
   const months = new Map();
   const assets = [];
+  const attempts = new Map();
   for (const record of state.imports) {
     for (const entry of record.months) months.set(entry.month, { ...entry, at: record.at });
+    for (const entry of [...record.months, ...(record.retained ?? [])]) {
+      const last = attempts.get(entry.month);
+      if (!last || record.at > last.at) attempts.set(entry.month, { ...entry, at: record.at });
+    }
     if (record.assets) assets.push({ ...record.assets, at: record.at });
   }
-  return { months, assets: assets.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || b.at.localeCompare(a.at)), latest: state.imports.reduce((at, entry) => entry.at > at ? entry.at : at, '') };
+  return { months, attempts, assets: assets.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || b.at.localeCompare(a.at)), latest: state.imports.reduce((at, entry) => entry.at > at ? entry.at : at, '') };
 }
 
 export function plan(state, payload) {
   const current = derive(state);
   const months = [];
   const notes = [];
+  const retained = [];
   for (const entry of payload.months) {
     const existing = current.months.get(entry.month);
     const equal = existing && same({ ...existing, at: undefined }, entry);
     if (equal && existing.at >= payload.at) notes.push(`${entry.month}　同一データ`);
     else if (existing && existing.at >= payload.at) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
-    else if (existing && !entry.income && !entry.expenses && entry.balance === null) {
-      notes.push(`${entry.month}　収支未取得のため既存の集計を保持`);
-    }
-    else if (existing?.complete && (!entry.complete || (existing.status === 'final' && entry.status !== 'final'))) {
-      notes.push(`${entry.month}　既存の完全な集計を保持`);
+    else if (existing && ((!entry.income && !entry.expenses && entry.balance === null) ||
+        (existing.complete && (!entry.complete || (existing.status === 'final' && entry.status !== 'final'))))) {
+      if (payload.at > current.attempts.get(entry.month).at) {
+        retained.push(entry);
+        notes.push(`${entry.month}　既存の集計を保持し、今回の取得結果を記録`);
+      } else notes.push(`${entry.month}　記録済みまたは古い取得結果のため既存の集計を保持`);
     } else {
       months.push(entry);
       notes.push(`${entry.month}　${equal ? '取得日時を更新' : existing ? '更新' : '追加'}　収入 ${yen(entry.income?.total_jpy)} ／ 支出 ${yen(entry.expenses?.total_jpy)}`);
@@ -339,7 +359,8 @@ export function plan(state, payload) {
   }
   const assets = payload.assets && !current.assets.some(entry => entry.at === payload.at) ? payload.assets : null;
   if (payload.assets) notes.push(assets ? `資産スナップショットを追加　基準日 ${assets.date ?? '未取得'} ／ 純資産 ${yen(assets.net)}` : '同一取得日時の資産スナップショットを保持');
-  return { record: { ...payload, months, assets }, notes, changed: months.length > 0 || assets !== null };
+  return { record: { ...payload, months, assets, ...(retained.length ? { retained } : {}) },
+    notes, changed: months.length > 0 || retained.length > 0 || assets !== null };
 }
 
 function legacyClaimSummary(state) {
@@ -374,7 +395,7 @@ function legacyClaimSummary(state) {
 }
 
 export function claimSummary(state) {
-  const { months } = derive(state);
+  const { months, attempts } = derive(state);
   const baselines = new Map();
   for (const claim of state.claims) {
     for (const row of claim.rows) {
@@ -386,7 +407,8 @@ export function claimSummary(state) {
   const gaps = [];
   const configured = state.claimKeys === null ? null : new Set(state.claimKeys);
   const active = (key, middle) => configured === null ? middle === '請求分' : configured.has(key);
-  for (const entry of months.values()) {
+  function evaluate(entry) {
+    const entries = [];
     const previous = baselines.get(entry.month) ?? new Map();
     const categories = entry.expenses?.categories;
     const missing = new Set();
@@ -415,9 +437,26 @@ export function claimSummary(state) {
       }
       const delta = sum([amount, -baseline]);
       // Pending increases follow the filter. Credits against settled bills still belong to the ledger.
-      if (active(key, middle) || delta < 0) rows.push({ month: entry.month, key, large, middle, amount, baseline, delta });
+      if (active(key, middle) || delta < 0) entries.push({ month: entry.month, key, large, middle, amount, baseline, delta });
     }
-    if (missing.size) gaps.push({ month: entry.month, reason: [...missing].join('、') });
+    return { entries, missing };
+  }
+  for (const entry of months.values()) {
+    const attempt = attempts.get(entry.month);
+    const original = evaluate(entry);
+    if (attempt.at > entry.at) {
+      const latest = evaluate(attempt);
+      const nonzero = result => Object.fromEntries(result.entries.filter(row => row.amount !== 0 || row.baseline !== 0)
+        .map(row => [row.key, row.amount]));
+      const different = !same(nonzero(original), nonzero(latest));
+      if (latest.missing.size || different || original.missing.size) {
+        const reason = latest.missing.size ? [...latest.missing].join('、') : '最新の取得結果と保存済みの請求対象額を照合できません';
+        gaps.push({ month: entry.month, reason, attemptedAt: attempt.at, previousAt: entry.at });
+        continue;
+      }
+    }
+    if (original.missing.size) gaps.push({ month: entry.month, reason: [...original.missing].join('、'), attemptedAt: entry.at });
+    else rows.push(...original.entries);
   }
   gaps.sort((a, b) => a.month.localeCompare(b.month));
   const hasData = months.size > 0 && !gaps.length;
@@ -453,7 +492,7 @@ export function restore(backup) {
   const state = backup.events.reduce((state, event, index) => {
     if (!object(event)) throw new Error(`イベント ${index + 1} の形式が無効です。`);
     if (event.type === 'import') {
-      const parsed = validate(event.data);
+      const parsed = validate(event.data, { legacyAssetCategories: event.validationVersion === undefined });
       if (parsed.errors.length) throw new Error(parsed.errors.join('\n'));
       const update = plan(state, parsed.payload);
       if (!update.changed) throw new Error('バックアップに重複した取り込みがあります。');

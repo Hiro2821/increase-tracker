@@ -140,3 +140,5 @@ input[type="file"] { max-width: 100%; }
   .metric { padding: 11px 8px; }
 }
 @media (prefers-reduced-motion: no-preference) { button { transition: background-color .16s, filter .16s; } }
+
+.gaps small { display: block; }

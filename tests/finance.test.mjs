@@ -140,11 +140,10 @@ test('supports current_value_jpy holdings without adding them to the gross balan
   assert.deepEqual(assets.holdings, [{ label: '架空保有', amount: 3500 }]);
   assert.equal(assets.gross, 15000);
 });
-test('accepts the combined Muse format, explicit status wins and only definite dates infer status', () => {
+test('accepts the combined Muse format and only infers status from definite dates', () => {
   const input = museSample();
   assert.equal(validate(input).payload.months[0].status, 'partial');
   input.months[0].status = 'final';
-  input.validation.month_status = { '2026-12': 'partial' };
   assert.equal(validate(input).payload.months[0].status, 'final');
   delete input.months[0].status;
   input.validation = {};
@@ -211,6 +210,19 @@ test('category changes keep confirmed history and carry a disabled category refu
   assert.deepEqual(state.claims[0], confirmed);
   assert.equal(claimSummary(state).due, 0);
   assert.equal(claimSummary({ ...state, claimKeys: [item.key, followKey] }).delta, 0);
+  const original = sample();
+  const reduction = sample({ at, claim: 750 });
+  const event = data => ({ type: 'import', validationVersion: 2, data, savedAt: at });
+  const configure = keys => ({ type: 'categories', keys });
+  const bill = { type: 'claim', calculation: 2, kind: 'bill', at };
+  const backup = { version: 1, theme: 'system', events: [
+    event(original), bill, configure([]), event(reduction), configure([followKey]), event(following), bill, configure([item.key, followKey])
+  ] };
+  const restored = restore(JSON.parse(JSON.stringify(backup)));
+  assert.deepEqual(restored.claims, state.claims);
+  assert.deepEqual(restored.claims.map(entry => entry.due), [1000, 450]);
+  assert.equal(claimSummary(restored).due, 0);
+  assert.equal(claimSummary(restored).delta, 0);
 });
 test('backups round-trip normalized Muse imports, while legacy bills keep their original amounts', () => {
   const update = planned(fresh(), museSample());
@@ -228,4 +240,78 @@ test('backups round-trip normalized Muse imports, while legacy bills keep their 
   assert.throws(() => restore(backup), /2026-11.*未取得/);
   delete backup.events[2].calculation;
   assert.equal(restore(backup).claims[0].due, 1000);
+});
+
+test('persists a failed latest claim retrieval without overwriting a complete saved month', () => {
+  const initial = sample({ claim: 900 });
+  const failed = sample({ at, claim: 950 });
+  failed.months[0].expenses.categories[0].subcategories[0].amount_jpy = null;
+  failed.months[0].claim_subcategory = null;
+  failed.assets = null;
+  const backup = { version: 1, theme: 'system', events: [] };
+  const importEvent = data => {
+    const update = planned(restore(backup), data);
+    if (update.changed) backup.events.push({ type: 'import', validationVersion: 2, data: exportImport(update.record), savedAt: at });
+    return update;
+  };
+  importEvent(initial);
+  const skipped = importEvent(failed);
+  assert.equal(skipped.changed, true);
+  assert.equal(skipped.record.months.length, 0);
+  assert.equal(importEvent(failed).changed, false);
+  let state = restore(JSON.parse(JSON.stringify(backup)));
+  assert.equal(derive(state).months.get('2026-11').expenses.total_jpy, 900);
+  const [gap] = claimSummary(state).gaps;
+  assert.equal(gap.previousAt, '2026-12-01T01:00:00.000Z');
+  assert.equal(gap.attemptedAt, '2026-12-05T01:00:00.000Z');
+  for (const kind of ['bill', 'baseline']) assert.throws(() => appendClaim(state, kind, at), /2026-11/);
+  importEvent({ ...sample({ claim: 930, at: '2026-12-04T01:00:00Z' }), assets: null });
+  assert.equal(claimSummary(restore(backup)).due, null);
+  importEvent({ ...sample({ claim: 950, at: '2026-12-06T01:00:00Z' }), assets: null });
+  state = restore(backup);
+  assert.equal(claimSummary(state).due, 950);
+  assert.deepEqual(claimSummary(state).gaps, []);
+});
+
+test('a newer retained import can clear a claim warning when its amounts match the saved month', () => {
+  const state = add(fresh(), sample());
+  const different = sample({ at, claim: 990 });
+  different.months[0].income = null;
+  const retained = add(state, different);
+  assert.equal(claimSummary(retained).due, null);
+  assert.match(claimSummary(retained).gaps[0].reason, /照合できません/);
+  const sameAmounts = sample({ at: '2026-12-06T01:00:00Z' });
+  sameAmounts.months[0].income = null;
+  const corrected = add(retained, sameAmounts);
+  assert.equal(claimSummary(corrected).due, 1000);
+  assert.deepEqual(claimSummary(corrected).gaps, []);
+});
+
+test('rejects contradictory monthly statuses and accepts matching declarations', () => {
+  const input = museSample();
+  input.months[0].status = 'final';
+  input.validation.month_status = { '2026-12': 'partial' };
+  assert.match(validate(input).errors.join(' '), /months\[0\].status.*validation.month_status.2026-12/);
+  input.validation.month_status['2026-12'] = 'final';
+  assert.equal(validate(input).payload.months[0].status, 'final');
+});
+
+test('checks gross category totals individually even when the overall sum matches', () => {
+  const data = sample();
+  const a = data.assets;
+  a.accounts.push({ asset_category: '架空預金', account_name: '架空普通預金', balance_jpy: 3000 });
+  a.gross_assets_jpy_calculated += 3000;
+  a.net_assets_jpy_calculated += 3000;
+  a.by_asset_category.push({ asset_category: '架空預金', amount_jpy: 3000 });
+  assert.deepEqual(validate(data).errors, []);
+  a.by_asset_category[0].amount_jpy -= 100;
+  a.by_asset_category[1].amount_jpy += 100;
+  assert.equal(validate(data).errors.filter(entry => entry.includes('assets.by_asset_category')).length, 2);
+  const oldEvent = { type: 'import', data, savedAt: at };
+  const backup = { version: 1, theme: 'system', events: [oldEvent] };
+  assert.equal(derive(restore(backup)).assets[0].net, a.net_assets_jpy_calculated);
+  oldEvent.validationVersion = 2;
+  assert.throws(() => restore(backup), /assets.by_asset_category/);
+  a.accounts[0].balance_jpy = null;
+  assert.deepEqual(validate(data).errors, []);
 });

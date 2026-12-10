@@ -13,7 +13,7 @@ export function sample({ month = '2026-11', at = '2026-12-01T01:00:00Z', claim =
     }],
     assets: {
       as_of_date: at.slice(0, 10), gross_assets_jpy_calculated: 15000, liabilities_jpy_calculated: 1500, net_assets_jpy_calculated: 13500,
-      by_asset_category: [{ asset_category: '架空電子マネー', amount_jpy: 15000 }],
+      by_asset_category: [{ asset_category: '電子マネー', amount_jpy: 15000 }],
       accounts: [{ asset_category: '電子マネー', account_name: '架空ウォレット', balance_jpy: 15000 },
         { asset_category: '架空カード', account_name: '架空口座', balance_jpy: -1000 }],
       holdings: [{ name: '架空明細', value_jpy: 15000 }],

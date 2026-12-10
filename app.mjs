@@ -73,7 +73,11 @@ function comparisonLabel(current, prior) {
   return '前月の保存済み集計との比較（対象日数は未照合）';
 }
 function claimGaps(claim) {
-  return claim.gaps.length ? el('ul', 'gaps', ...claim.gaps.map(gap => el('li', '', `${monthLabel(gap.month)}：${gap.reason}`))) : null;
+  return claim.gaps.length ? el('ul', 'gaps', ...claim.gaps.map(gap => el('li', '',
+    `${monthLabel(gap.month)}：${gap.reason}`,
+    el('small', '', gap.previousAt ?
+      `最新取得日時 ${date(gap.attemptedAt)} ／ 保存済み集計の取得日時 ${date(gap.previousAt)}` :
+      `取得日時 ${date(gap.attemptedAt)}`)))) : null;
 }
 function svgNode(tag, attributes) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -438,7 +442,7 @@ function openImport() {
       open('取り込み結果', p('保存する変更はありません。'), lines, button('戻る', openImport));
       return;
     }
-    const next = { ...backup, events: [...backup.events, { type: 'import', data: exportImport(update.record), savedAt: new Date().toISOString() }] };
+    const next = { ...backup, events: [...backup.events, { type: 'import', validationVersion: 2, data: exportImport(update.record), savedAt: new Date().toISOString() }] };
     const proposed = restore(next);
     const claim = claimSummary(proposed);
     const askBaseline = !state.imports.length && claim.hasData && claim.rows.length;
@@ -491,7 +495,8 @@ function openRestore() {
     const { months, assets } = derive(prepared);
     confirmAction('復元の確認', `月別収支 ${months.size}件、資産 ${assets.length}件、請求履歴 ${prepared.claims.length}件でこの端末のデータを置き換えます。`,
       () => save({ ...blank(), theme: data.theme, events: data.events.map(event => event.type === 'import' ?
-        { type: 'import', data: exportImport(validate(event.data).payload), savedAt: event.savedAt } : event.type === 'claim' ?
+        { type: 'import', validationVersion: event.validationVersion,
+          data: exportImport(validate(event.data, { legacyAssetCategories: event.validationVersion === undefined }).payload), savedAt: event.savedAt } : event.type === 'claim' ?
           { type: 'claim', calculation: event.calculation, kind: event.kind, at: event.at } : { type: 'categories', keys: event.keys }) }, 'バックアップを復元しました。', Boolean(storageError)), '復元する');
   });
 }
