@@ -36,12 +36,44 @@ try {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
     const page = await context.newPage();
     const dialog = page.getByRole('dialog');
-    const heading = 'データ取り込み';
     const textarea = dialog.getByLabel('JSONを貼り付け');
     const issues = [];
     page.on('pageerror', error => issues.push(error.message));
     await page.goto(url);
-    await page.getByRole('button', { name: heading }).click();
+    const copyHome = page.getByRole('button', { name: 'Museプロンプト', exact: true });
+    const importHome = page.getByRole('button', { name: 'JSON取り込み', exact: true });
+    const headerImport = page.getByRole('button', { name: 'データ取り込み', exact: true });
+    assert.equal(await headerImport.count(), 0);
+    const [left, right] = await Promise.all([copyHome.boundingBox(), importHome.boundingBox()]);
+    assert.equal(left.y, right.y);
+    assert.equal(left.width, right.width);
+    assert.equal(left.height, right.height);
+    assert.ok(left.height >= 44 && left.x + left.width <= right.x);
+    await copyHome.click();
+    await page.getByRole('status').getByText('Muse用プロンプトをコピーしました。').waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), musePrompt);
+    assert.equal(await dialog.count(), 0);
+    await page.evaluate(text => navigator.clipboard.writeText(text), valid);
+    await importHome.click();
+    await dialog.getByRole('heading', { name: '取り込みプレビュー' }).waitFor();
+    assert.equal(await textarea.count(), 0);
+    assert.ok(await dialog.getByRole('button', { name: '取り込む' }).isDisabled());
+    await dialog.getByRole('button', { name: '閉じる' }).click();
+    assert.equal(await page.evaluate(() => localStorage.getItem('finance_dashboard_v1')), null);
+    for (const [text, reason] of [['{', /JSONの構文/], ['{}', /source/], [' ', /空です/]]) {
+      await page.evaluate(value => navigator.clipboard.writeText(value), text);
+      await importHome.click();
+      await dialog.getByRole('heading', { name: 'データ取り込み' }).waitFor();
+      await dialog.getByText(reason).waitFor();
+      await dialog.getByText(/JSONファイルを選択してください/).waitFor();
+      await dialog.getByRole('button', { name: '閉じる' }).click();
+    }
+    for (const label of ['請求', '設定', '履歴']) {
+      await page.getByRole('navigation').getByRole('button', { name: label, exact: true }).click();
+      await headerImport.waitFor();
+      assert.equal(await importHome.count(), 0);
+    }
+    await headerImport.click();
     const initialWidth = await assertFit(page, 'Narrow import dialog');
     const copy = dialog.getByRole('button', { name: 'Muse用プロンプトをコピー' });
     const paste = dialog.getByRole('button', { name: 'クリップボードから貼り付け' });
@@ -83,6 +115,18 @@ try {
     await dialog.getByRole('button', { name: '閉じる' }).click();
     await page.getByRole('button', { name: 'データ初期化' }).click();
     await assertFit(page, 'Confirmation dialog');
+    await dialog.getByRole('button', { name: '閉じる' }).click();
+    await page.getByRole('navigation').getByRole('button', { name: 'ホーム' }).click();
+    await page.evaluate(text => navigator.clipboard.writeText(text), valid);
+    await importHome.click();
+    await dialog.getByLabel('初回の請求基準額').selectOption('yes');
+    await dialog.getByRole('button', { name: '取り込む', exact: true }).click();
+    await page.getByRole('status').getByText('データを取り込みました。').waitFor();
+    const stored = await page.evaluate(() => localStorage.getItem('finance_dashboard_v1'));
+    assert.deepEqual(JSON.parse(stored).events.map(event => event.type), ['import', 'claim']);
+    await importHome.click();
+    await dialog.getByText('保存する変更はありません。').waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem('finance_dashboard_v1')), stored);
     assert.deepEqual(issues, []);
   } finally {
     await context.close();
@@ -97,7 +141,12 @@ try {
     const page = await denied.newPage();
     await page.goto(url);
     const dialog = page.getByRole('dialog');
-    await page.getByRole('button', { name: 'データ取り込み' }).click();
+    await page.getByRole('button', { name: 'Museプロンプト', exact: true }).click();
+    await page.getByRole('status').getByText(/手動でコピー/).waitFor();
+    assert.equal(await page.getByLabel('Muse用データ取得プロンプト').inputValue(), musePrompt);
+    assert.equal(await dialog.count(), 0);
+    await page.getByRole('button', { name: 'JSON取り込み', exact: true }).click();
+    await dialog.getByText(/クリップボードを読み取れませんでした/).waitFor();
     const textarea = dialog.getByLabel('JSONを貼り付け');
     await textarea.fill(valid);
     await dialog.getByRole('button', { name: 'クリップボードから貼り付け' }).click();

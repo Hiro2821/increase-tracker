@@ -159,7 +159,7 @@ function renderHome({ months, assets, latest }) {
     claim.delta < 0 && p(`返金・訂正による繰越調整 ${yen(claim.delta)}`, 'muted'), claimGaps(claim),
     el('div', 'actions', button('請求を確認', () => go('claims'))));
   const updated = card('最終データ取得', el('strong', 'number', date(latest)), el('div', 'actions', button('取り込み履歴', () => go('history'))));
-  view.append(hero, monthly, grid(due, updated));
+  view.append(homeActions(), hero, monthly, grid(due, updated));
 }
 function claimHistory() {
   return state.claims.length ? [...state.claims].reverse().map(item => row(item.kind === 'baseline' ? '初期基準額設定' : '請求確定',
@@ -252,6 +252,7 @@ function render() {
   const [label] = pages[page];
   $('page-title').textContent = page === 'home' ? '資産ダッシュボード' : label;
   $('page-context').textContent = page === 'home' ? monthLabel(localMonth()) : '資産台帳';
+  $('import-button').hidden = page === 'home';
   document.title = `${label} | 資産台帳`;
   for (const node of nav.children) {
     if (node.dataset.page === page) node.setAttribute('aria-current', 'page');
@@ -268,13 +269,16 @@ function go(next) {
   window.scrollTo(0, 0);
   $('content').focus({ preventScroll: true });
 }
-for (const [key, [label, path]] of Object.entries(pages)) {
+function lineIcon(path) {
   const icon = svgNode('svg', { width: 20, height: 20, viewBox: '0 0 24 24', 'aria-hidden': 'true', fill: 'none', stroke: 'currentColor',
     'stroke-width': 1.65, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
   icon.append(svgNode('path', { d: path }));
+  return icon;
+}
+for (const [key, [label, path]] of Object.entries(pages)) {
   const item = button('', () => go(key));
   item.dataset.page = key;
-  item.append(icon, el('span', '', label));
+  item.append(lineIcon(path), el('span', '', label));
   nav.append(item);
 }
 function notify(message) {
@@ -387,6 +391,33 @@ async function copyPrompt(status, field) {
     field.select();
   }
 }
+function homeActions() {
+  const status = p('', 'muted');
+  status.setAttribute('role', 'status');
+  const field = promptField();
+  field.hidden = true;
+  const copy = button('Museプロンプト', () => copyPrompt(status, field));
+  copy.prepend(lineIcon('M8 8h12v13H8z M16 5V3H4v14h1'));
+  const paste = button('JSON取り込み', importClipboard, 'primary');
+  paste.prepend(lineIcon('M8 5H5v16h14V5h-3 M9 3h6v4H9z'));
+  return el('div', 'stack home-tools', el('div', 'home-actions', copy, paste), status, field);
+}
+async function importClipboard(event) {
+  const trigger = event.currentTarget;
+  trigger.disabled = true;
+  try {
+    let text;
+    try { text = await navigator.clipboard.readText(); }
+    catch { throw new Error('クリップボードを読み取れませんでした。'); }
+    if (!trigger.isConnected) return;
+    if (!text.trim()) throw new Error('クリップボードが空です。');
+    previewImport(parseInput(text));
+  } catch (error) {
+    if (trigger.isConnected) openImport(error.message);
+  } finally {
+    trigger.disabled = false;
+  }
+}
 function clipboardTools(textarea, clearFile) {
   const status = p('', 'muted');
   status.setAttribute('role', 'status');
@@ -410,6 +441,11 @@ function clipboardTools(textarea, clearFile) {
   });
   return el('div', 'stack', copy, paste, status, prompt);
 }
+function parseInput(text) {
+  if (text.length > 3_000_000) throw new Error('JSONが大きすぎます。対象期間を分割してください。');
+  try { return JSON.parse(text); }
+  catch { throw new Error('JSONの構文を確認してください。'); }
+}
 function chooser(title, description, next, showClipboard = false) {
   const textarea = el('textarea', '');
   textarea.placeholder = 'ここにJSONを貼り付け';
@@ -429,10 +465,7 @@ function chooser(title, description, next, showClipboard = false) {
     preview.disabled = true;
     try {
       const text = file.files[0] ? await file.files[0].text() : textarea.value;
-      if (text.length > 3_000_000) throw new Error('JSONが大きすぎます。対象期間を分割してください。');
-      let data;
-      try { data = JSON.parse(text); }
-      catch (error) { throw new Error('JSONの構文を確認してください。 ' + error.message); }
+      const data = parseInput(text);
       if (dialog.open && dialogBody.contains(preview)) next(data);
     } catch (error) { errors.textContent = error.message; }
     finally { preview.disabled = false; }
@@ -447,41 +480,43 @@ function chooser(title, description, next, showClipboard = false) {
     textarea, el('label', 'file-picker', file, el('span', '', 'JSONファイルを選択')), fileName,
     errors, el('div', 'actions', preview)));
 }
-function openImport() {
-  chooser('データ取り込み', 'MuseのJSONを貼り付けるか、ファイルを選択してください。', data => {
-    const { errors, payload } = validate(data);
-    if (errors.length) throw new Error(errors.join('\n'));
-    const base = saved;
-    const update = plan(state, payload);
-    const lines = el('ul', '', ...update.notes.map(note => el('li', '', note)));
-    if (!update.changed) {
-      open('取り込み結果', p('保存する変更はありません。'), lines, button('戻る', openImport));
-      return;
+function openImport(reason = '') {
+  const guide = 'MuseのJSONを入力欄に貼り付けるか、JSONファイルを選択してください。';
+  chooser('データ取り込み', reason ? reason + ' ' + guide : guide, previewImport, true);
+}
+function previewImport(data) {
+  const { errors, payload } = validate(data);
+  if (errors.length) throw new Error(errors.join('\n'));
+  const base = saved;
+  const update = plan(state, payload);
+  const lines = el('ul', '', ...update.notes.map(note => el('li', '', note)));
+  if (!update.changed) {
+    open('取り込み結果', p('保存する変更はありません。'), lines, button('戻る', () => openImport()));
+    return;
+  }
+  const next = { ...backup, events: [...backup.events, { type: 'import', validationVersion: 2, data: exportImport(update.record), savedAt: new Date().toISOString() }] };
+  const proposed = restore(next);
+  const claim = claimSummary(proposed);
+  const askBaseline = !state.imports.length && claim.hasData && claim.rows.length;
+  let choice;
+  if (askBaseline) {
+    choice = el('select', '');
+    choice.setAttribute('aria-label', '初回の請求基準額');
+    for (const [value, label] of [['', '請求済みかどうか選択'], ['no', '未請求として取り込む'], ['yes', '請求済みとして初期基準額に設定']]) {
+      const option = el('option', '', label); option.value = value; choice.append(option);
     }
-    const next = { ...backup, events: [...backup.events, { type: 'import', validationVersion: 2, data: exportImport(update.record), savedAt: new Date().toISOString() }] };
-    const proposed = restore(next);
-    const claim = claimSummary(proposed);
-    const askBaseline = !state.imports.length && claim.hasData && claim.rows.length;
-    let choice;
-    if (askBaseline) {
-      choice = el('select', '');
-      choice.setAttribute('aria-label', '初回の請求基準額');
-      for (const [value, label] of [['', '請求済みかどうか選択'], ['no', '未請求として取り込む'], ['yes', '請求済みとして初期基準額に設定']]) {
-        const option = el('option', '', label); option.value = value; choice.append(option);
-      }
-    }
-    const apply = button('取り込む', () => {
-      const confirmed = choice?.value === 'yes'
-        ? { ...next, events: [...next.events, { type: 'claim', calculation: 2, kind: 'baseline', at: new Date().toISOString() }] }
-        : next;
-      save(confirmed, 'データを取り込みました。', { base });
-    }, 'primary');
-    apply.disabled = Boolean(askBaseline);
-    if (choice) choice.onchange = () => { apply.disabled = !choice.value; };
-    open('取り込みプレビュー', p(`取得日時 ${date(payload.at)}`, 'muted'), lines,
-      claimGaps(claim), askBaseline ? el('div', 'stack', p(`最初に取り込む請求対象額は ${yen(claim.total)} です。全額をすでに請求しましたか？`), choice) : null,
-      el('div', 'actions', button('戻る', openImport), apply));
-  }, true);
+  }
+  const apply = button('取り込む', () => {
+    const confirmed = choice?.value === 'yes'
+      ? { ...next, events: [...next.events, { type: 'claim', calculation: 2, kind: 'baseline', at: new Date().toISOString() }] }
+      : next;
+    save(confirmed, 'データを取り込みました。', { base });
+  }, 'primary');
+  apply.disabled = Boolean(askBaseline);
+  if (choice) choice.onchange = () => { apply.disabled = !choice.value; };
+  open('取り込みプレビュー', p(`取得日時 ${date(payload.at)}`, 'muted'), lines,
+    claimGaps(claim), askBaseline ? el('div', 'stack', p(`最初に取り込む請求対象額は ${yen(claim.total)} です。全額をすでに請求しましたか？`), choice) : null,
+    el('div', 'actions', button('戻る', () => openImport()), apply));
 }
 function openClaim(kind) {
   const base = saved;
@@ -533,7 +568,7 @@ function openPrompt() {
   open('Muse用データ取得プロンプト', field, el('div', 'actions',
     button('Muse用プロンプトをコピー', () => copyPrompt(result, field))), result);
 }
-$('import-button').onclick = openImport;
+$('import-button').onclick = () => openImport();
 window.addEventListener('storage', event => {
   if (event.storageArea !== localStorage || (event.key !== KEY && event.key !== null)) return;
   const previous = saved;
