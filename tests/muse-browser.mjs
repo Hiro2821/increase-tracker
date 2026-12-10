@@ -68,7 +68,7 @@ try {
   assert.ok(await page.getByRole('button', { name: '請求を確定' }).isDisabled());
   const gap = page.locator('#view .gaps');
   await gap.getByText(/2026\/12\/11.*2026\/12\/10/).waitFor();
-  await nav('収支').click();
+  await nav('ホーム').click();
   await page.getByLabel('表示する年月').selectOption('2026-12');
   await page.locator('.metric').filter({ has: page.getByRole('heading', { name: '支出', exact: true }) }).getByText(yen(1000)).waitFor();
 
