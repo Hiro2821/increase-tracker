@@ -30,6 +30,7 @@ try {
     const nav = label => page.getByRole('navigation').getByRole('button', { name: label, exact: true });
     const dialog = page.getByRole('dialog');
     async function preview(data, file = false) {
+      await page.getByRole('navigation').getByRole('button', { name: '履歴', exact: true }).click();
       await page.getByRole('button', { name: 'データ取り込み' }).click();
       if (file) await dialog.getByLabel('JSONファイル').setInputFiles({ name: 'fictional.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
       else await dialog.getByLabel('JSONを貼り付け').fill(JSON.stringify(data));

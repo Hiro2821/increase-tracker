@@ -19,6 +19,7 @@ try {
   const dialog = page.getByRole('dialog');
   const nav = label => page.getByRole('navigation').getByRole('button', { name: label, exact: true });
   async function preview(data) {
+    await page.getByRole('navigation').getByRole('button', { name: '請求', exact: true }).click();
     await page.getByRole('button', { name: 'データ取り込み' }).click();
     await dialog.getByLabel('JSONを貼り付け').fill(JSON.stringify(data));
     await dialog.getByRole('button', { name: 'プレビュー' }).click();

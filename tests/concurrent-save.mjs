@@ -38,6 +38,7 @@ async function seed(page, payload) {
 async function prepare(page, action, data) {
   const modal = dialog(page);
   if (action === 'import') {
+    await page.getByRole('navigation').getByRole('button', { name: '履歴', exact: true }).click();
     await page.getByRole('button', { name: 'データ取り込み' }).click();
     await modal.getByLabel('JSONを貼り付け').fill(JSON.stringify(data));
     await modal.getByRole('button', { name: 'プレビュー' }).click();

@@ -110,6 +110,10 @@ summary { padding: 11px 0; cursor: pointer; }
 summary strong { float: right; padding-left: 8px; max-width: 48%; text-align: right; }
 summary { display: flow-root list-item; }
 details > .row { margin-left: 13px; font-size: 13px; }
+.home-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.home-actions button { display: flex; align-items: center; justify-content: center; gap: 7px; min-height: 48px; padding-inline: 6px; font-weight: 650; }
+.home-actions svg { flex: none; }
+.home-tools [role="status"]:empty { display: none; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
 .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .check { overflow-wrap: anywhere; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; }
