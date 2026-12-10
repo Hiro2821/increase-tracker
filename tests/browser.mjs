@@ -84,6 +84,28 @@ try {
     await dialog.getByRole('button', { name: '復元する' }).click();
     await page.getByRole('status').getByText('バックアップを復元しました。').waitFor();
     assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+    const unavailable = sample({ month: '2026-12', at: '2026-12-11T01:00:00Z', status: 'partial' });
+    unavailable.assets = null;
+    unavailable.months[0].expenses.categories[0].subcategories[0].amount_jpy = null;
+    unavailable.months[0].claim_subcategory = null;
+    await preview(unavailable);
+    await dialog.getByText(/2026年12月.*未取得/).waitFor();
+    await dialog.getByRole('button', { name: '取り込む' }).click();
+    await page.getByRole('status').getByText('データを取り込みました。').waitFor();
+    await nav('請求').click();
+    assert.ok(await page.getByRole('button', { name: '請求を確定' }).isDisabled());
+    await page.locator('#view .gaps').getByText(/2026年12月.*未取得/).waitFor();
+    const longName = '架空カテゴリー'.repeat(30);
+    const large = sample({ month: '2027-01', at: '2027-01-11T01:00:00Z', claim: 8000000000000, status: 'partial' });
+    large.assets = null;
+    large.months[0].expenses.categories[0].large_category = longName;
+    await preview(large);
+    await dialog.getByRole('button', { name: '取り込む' }).click();
+    await page.getByRole('status').getByText('データを取り込みました。').waitFor();
+    await nav('収支').click();
+    await page.getByLabel('表示する年月').selectOption('2027-01');
+    await page.getByRole('img', { name: '正の収入カテゴリー比率' }).waitFor();
+    await page.locator('summary').filter({ hasText: longName }).click();
     for (const label of ['ホーム', '収支', '請求', '資産', '履歴', '設定']) {
       await nav(label).click();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${layout.label} ${label} overflows`);

@@ -23,3 +23,28 @@ export function sample({ month = '2026-11', at = '2026-12-01T01:00:00Z', claim =
     validation: { month_status: { [month]: status } }
   };
 }
+
+// Fictional data with alternate fields as emitted by Muse.
+export function museSample() {
+  const data = sample({ month: '2026-12', at: '2026-12-10T20:20+09:00' });
+  const expense = data.months[0].expenses.categories[0];
+  data.source = 'マネーフォワード ME';
+  data.target_period = { from: '2026-12-01', to: '2026-12-10' };
+  data.validation = {};
+  data.months[0].claim_subcategory = [{
+    large_category: expense.large_category, middle_category: '請求分', amount_jpy: 1000
+  }];
+  Object.assign(data.assets, {
+    liabilities_jpy_calculated: -1500,
+    by_asset_category: [
+      { asset_category: '電子マネー', amount_jpy: 15000 },
+      { asset_category: '架空カード', amount_jpy: -1500 }
+    ],
+    holdings: [{ holding_name: '架空明細', current_value_jpy: 15000 }],
+    liabilities: [
+      { account_name: '架空口座', asset_category: '架空カード', balance_jpy: -1000 },
+      { account_name: '架空追加負債', asset_category: '架空カード', balance_jpy: -500 }
+    ]
+  });
+  return data;
+}

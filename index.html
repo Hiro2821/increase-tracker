@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#f6f6f3">
+  <meta name="theme-color" content="#f6f6f6">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
@@ -28,6 +28,7 @@
       <button type="button" class="primary" id="import-button"><span aria-hidden="true">＋</span> データ取り込み</button>
     </header>
     <p id="notice" role="status" hidden></p>
+    <aside id="app-update" aria-live="polite" hidden></aside>
     <div id="view"></div>
     <noscript>資産台帳を使うには JavaScript を有効にしてください。</noscript>
   </main>
