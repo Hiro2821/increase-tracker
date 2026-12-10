@@ -2,6 +2,8 @@ import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEn
 import { musePrompt } from './muse.mjs';
 
 const KEY = 'finance_dashboard_v1';
+const SAVE_CONFLICT = '別の画面で保存内容が変更されたため、今回の変更は保存されませんでした。最新データで操作をやり直してください。';
+const SAVE_READ_ONLY = 'このブラウザーでは Web Locks API を利用できないため、データ消失を防ぐ目的で読み取り専用になっています。保存するには対応ブラウザーで開いてください。';
 const $ = id => document.getElementById(id);
 const nav = $('navigation');
 const view = $('view');
@@ -272,6 +274,8 @@ function renderHistory({ assets, months }) {
     }) : [empty('月別収支の履歴はありません。')]))));
 }
 function renderSettings({ months }) {
+  const base = saved;
+  const source = backup;
   const theme = el('select', '');
   theme.setAttribute('aria-label', 'テーマ');
   for (const [value, label] of [['system', '端末の設定に合わせる'], ['light', 'ライト'], ['dark', 'ダーク']]) {
@@ -280,7 +284,7 @@ function renderSettings({ months }) {
     theme.append(option);
   }
   theme.value = state.theme;
-  theme.onchange = () => save({ ...backup, theme: theme.value }, 'テーマを変更しました。').then(() => view.querySelector('select')?.focus());
+  theme.onchange = () => save({ ...source, theme: theme.value }, 'テーマを変更しました。', { base }).then(() => view.querySelector('select')?.focus());
   const pairs = new Map();
   for (const item of state.claimKeys ?? []) pairs.set(item, JSON.parse(item));
   for (const month of months.values()) for (const entry of claimEntries(month.expenses) ?? []) pairs.set(entry.key, [entry.large, entry.middle]);
@@ -295,8 +299,8 @@ function renderSettings({ months }) {
     options.append(el('label', 'check', check, el('span', '', `${names[0]} ／ ${names[1]}`)));
   }
   const setCategories = keys => {
-    const next = { ...backup, events: [...backup.events, { type: 'categories', keys }] };
-    confirmAction('請求対象の変更', '無効にしたカテゴリーの未請求分は保留されます。請求済みの金額に対する返金調整は、引き続き請求額に反映されます。', () => save(next, '請求対象を更新しました。'));
+    const next = { ...source, events: [...source.events, { type: 'categories', keys }] };
+    confirmAction('請求対象の変更', '無効にしたカテゴリーの未請求分は保留されます。請求済みの金額に対する返金調整は、引き続き請求額に反映されます。', () => save(next, '請求対象を更新しました。', { base }));
   };
   view.append(grid(card('請求対象カテゴリー', p('既定では中項目「請求分」を自動で対象にします。個別に設定すると、大項目と中項目の組み合わせで対象を指定できます。', 'muted'),
     pairs.size ? options : empty('収支を取り込むとカテゴリーを選べます。'),
@@ -348,11 +352,13 @@ function notify(message) {
   $('notice').textContent = message;
 }
 function load() {
+  saved = undefined;
   try {
     const raw = localStorage.getItem(KEY);
+    // Keep the exact snapshot even if parsing fails, so recovery must compare it too.
+    saved = raw;
     const data = raw ? JSON.parse(raw) : blank();
     const next = restore(data);
-    saved = raw;
     backup = data;
     state = next;
     storageError = '';
@@ -360,13 +366,16 @@ function load() {
     storageError = `保存データを読み込めません。 ${error.message}`;
   }
 }
-async function save(next, message, replaceInvalid = false) {
+async function save(next, message, { base, replaceInvalid = false }) {
   if (running) return false;
   running = true;
   try {
-    const write = () => {
+    if (!navigator.locks?.request) throw new Error(SAVE_READ_ONLY);
+    await navigator.locks.request(KEY, { mode: 'exclusive' }, () => {
       const current = localStorage.getItem(KEY);
-      if (current !== saved && !replaceInvalid) throw new Error('別の画面で保存内容が変更されました。最新データで操作をやり直してください。');
+      // A storage event can update the view while this lock is pending.
+      // Compare with the snapshot that produced the candidate instead.
+      if (current !== base) throw new Error(SAVE_CONFLICT);
       if (storageError && !replaceInvalid) throw new Error(storageError);
       const prepared = restore(next);
       claimSummary(prepared);
@@ -376,19 +385,27 @@ async function save(next, message, replaceInvalid = false) {
       state = prepared;
       backup = next;
       storageError = '';
-    };
-    if (navigator.locks) await navigator.locks.request(KEY, write);
-    else write();
+    });
     if (dialog.open) dialog.close();
     render();
     notify(message);
     return true;
   } catch (error) {
     const message = error.name === 'QuotaExceededError' ? 'ブラウザーの保存容量が不足しています。今回の変更は保存できませんでした。設定から現在のJSONバックアップを保存し、空き容量やブラウザーのサイトデータ制限を確認してから再試行してください。' : error.message;
-    if (dialog.open) {
+    if (error.message === SAVE_CONFLICT) {
+      if (dialog.open) dialog.close();
+      load();
+      render();
+      notify(storageError ? `${message} ${storageError}` : message);
+    } else if (dialog.open) {
       dialogBody.querySelector('.save-error')?.remove();
-      dialogBody.append(p(message, 'errors save-error'));
-    } else notify(message);
+      const feedback = p(message, 'errors save-error');
+      feedback.setAttribute('role', 'alert');
+      dialogBody.append(feedback);
+    } else {
+      render();
+      notify(message);
+    }
     return false;
   } finally { running = false; }
 }
@@ -436,6 +453,7 @@ function openImport() {
   chooser('データ取り込み', 'MuseのJSONを貼り付けるか、ファイルを選択してください。', data => {
     const { errors, payload } = validate(data);
     if (errors.length) throw new Error(errors.join('\n'));
+    const base = saved;
     const update = plan(state, payload);
     const lines = el('ul', '', ...update.notes.map(note => el('li', '', note)));
     if (!update.changed) {
@@ -458,7 +476,7 @@ function openImport() {
       const confirmed = choice?.value === 'yes'
         ? { ...next, events: [...next.events, { type: 'claim', calculation: 2, kind: 'baseline', at: new Date().toISOString() }] }
         : next;
-      save(confirmed, 'データを取り込みました。');
+      save(confirmed, 'データを取り込みました。', { base });
     }, 'primary');
     apply.disabled = Boolean(askBaseline);
     if (choice) choice.onchange = () => { apply.disabled = !choice.value; };
@@ -468,6 +486,7 @@ function openImport() {
   });
 }
 function openClaim(kind) {
+  const base = saved;
   const at = new Date().toISOString();
   try {
     const updated = appendClaim(state, kind, at).claims.at(-1);
@@ -475,7 +494,7 @@ function openClaim(kind) {
     confirmAction(kind === 'bill' ? '請求を確定' : '初期基準額を設定',
       kind === 'bill' ? `${yen(updated.due)} を請求履歴に記録し、対象月ごとの基準額を更新します。` :
         `現在の対象累計 ${yen(sum(updated.rows.map(row => row.amount)))} を請求済みとして記録します。`,
-      () => save(next, kind === 'bill' ? '請求を確定しました。' : '初期基準額を設定しました。'));
+      () => save(next, kind === 'bill' ? '請求を確定しました。' : '初期基準額を設定しました。', { base }));
   } catch (error) { notify(error.message); }
 }
 function download() {
@@ -493,16 +512,21 @@ function openRestore() {
   chooser('バックアップ復元', '資産台帳から書き出したバックアップを選択してください。', data => {
     const prepared = restore(data);
     const { months, assets } = derive(prepared);
+    const base = saved;
+    const replaceInvalid = Boolean(storageError);
+    const next = { ...blank(), theme: data.theme, events: data.events.map(event => event.type === 'import' ?
+      { type: 'import', validationVersion: event.validationVersion,
+        data: exportImport(validate(event.data, { legacyAssetCategories: event.validationVersion === undefined }).payload), savedAt: event.savedAt } : event.type === 'claim' ?
+      { type: 'claim', calculation: event.calculation, kind: event.kind, at: event.at } : { type: 'categories', keys: event.keys }) };
     confirmAction('復元の確認', `月別収支 ${months.size}件、資産 ${assets.length}件、請求履歴 ${prepared.claims.length}件でこの端末のデータを置き換えます。`,
-      () => save({ ...blank(), theme: data.theme, events: data.events.map(event => event.type === 'import' ?
-        { type: 'import', validationVersion: event.validationVersion,
-          data: exportImport(validate(event.data, { legacyAssetCategories: event.validationVersion === undefined }).payload), savedAt: event.savedAt } : event.type === 'claim' ?
-          { type: 'claim', calculation: event.calculation, kind: event.kind, at: event.at } : { type: 'categories', keys: event.keys }) }, 'バックアップを復元しました。', Boolean(storageError)), '復元する');
+      () => save(next, 'バックアップを復元しました。', { base, replaceInvalid }), '復元する');
   });
 }
 function openReset() {
+  const base = saved;
+  const replaceInvalid = Boolean(storageError);
   confirmAction('データ初期化の確認', 'この端末に保存した資産台帳の収支・資産・請求履歴・設定をすべて消去します。',
-    () => save(blank(), '資産台帳のデータを初期化しました。', Boolean(storageError)), '初期化する');
+    () => save(blank(), '資産台帳のデータを初期化しました。', { base, replaceInvalid }), '初期化する');
 }
 function openPrompt() {
   const field = el('textarea', '');
@@ -519,14 +543,19 @@ function openPrompt() {
 }
 $('import-button').onclick = openImport;
 window.addEventListener('storage', event => {
-  if (event.key !== KEY && event.key !== null) return;
+  if (event.storageArea !== localStorage || (event.key !== KEY && event.key !== null)) return;
+  const previous = saved;
+  const previousError = storageError;
+  load();
+  if (previous === saved && previousError === storageError) return;
   if (dialog.open) dialog.close();
-  load(); render(); notify(storageError || '別の画面からの変更を反映しました。');
+  render();
+  notify(storageError || '別の画面からの変更を反映しました。');
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', updateTheme);
 load();
 render();
-notify(storageError);
+notify(storageError || (!navigator.locks?.request ? SAVE_READ_ONLY : ''));
 if ('serviceWorker' in navigator) {
   let reloadOnActivation = false;
   let updateButton;
@@ -551,6 +580,6 @@ if ('serviceWorker' in navigator) {
       registration.installing?.addEventListener('statechange', announceUpdate);
     });
   }).catch(() => {
-    if (!storageError) notify('オフライン機能を準備できませんでした。オンラインでの取り込みと保存は利用できます。');
+    if (!storageError && navigator.locks?.request) notify('オフライン機能を準備できませんでした。オンラインでの取り込みと保存は利用できます。');
   });
 }
