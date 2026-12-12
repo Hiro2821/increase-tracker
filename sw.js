@@ -1,7 +1,7 @@
 // Bump the shell version whenever a precached file changes.
 const scope = self.registration.scope;
 const CACHE_PREFIX = 'finance-dashboard-shell:' + scope + ':';
-const CACHE = CACHE_PREFIX + '6';
+const CACHE = CACHE_PREFIX + '7';
 const files = ['./', './index.html', './styles.css', './app.mjs', './finance.mjs', './muse.mjs',
   './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 const urls = new Set(files.map(file => new URL(file, scope).href));
