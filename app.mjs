@@ -443,8 +443,18 @@ function clipboardTools(textarea, clearFile) {
 }
 function parseInput(text) {
   if (text.length > 3_000_000) throw new Error('JSONが大きすぎます。対象期間を分割してください。');
-  try { return JSON.parse(text); }
-  catch { throw new Error('JSONの構文を確認してください。'); }
+  const clean = text.trim().replace(/^\uFEFF/, '').trim();
+  const fenced = clean.match(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i);
+  const candidate = fenced ? fenced[1].trim() : clean;
+  try { return JSON.parse(candidate); }
+  catch (error) {
+    const first = candidate.indexOf('{');
+    const last = candidate.lastIndexOf('}');
+    if (first >= 0 && last > first && (first > 0 || last < candidate.length - 1)) {
+      try { return JSON.parse(candidate.slice(first, last + 1)); } catch {}
+    }
+    throw new Error('JSONの構文エラー（' + candidate.length + '文字）：' + error.message);
+  }
 }
 function chooser(title, description, next, showClipboard = false) {
   const textarea = el('textarea', '');
