@@ -43,8 +43,6 @@ try {
     await dialog.getByRole('button', { name: '閉じる' }).click();
     await preview(sample(), true);
     await dialog.getByRole('heading', { name: '取り込みプレビュー' }).waitFor();
-    assert.ok(await dialog.getByRole('button', { name: '取り込む' }).isDisabled());
-    await dialog.getByLabel('初回の請求基準額').selectOption('no');
     await dialog.getByRole('button', { name: '取り込む' }).click();
     await dialog.waitFor({ state: 'hidden' });
     await page.getByRole('status').getByText('データを取り込みました。').waitFor();
@@ -57,6 +55,7 @@ try {
     await page.getByRole('heading', { name: '月別収支・前月比', exact: true }).waitFor();
     await page.locator('.metric').filter({ has: page.getByRole('heading', { name: '支出', exact: true }) }).getByText(yen(1000)).waitFor();
     await nav('請求').click();
+    await page.getByLabel('請求の対象年月').fill('2026-11');
     const category = page.locator('summary').filter({ hasText: '架空支出 <img src=x onerror=alert(1)>' });
     await category.click();
     assert.equal(await page.locator('img[src=x]').count(), 0);
@@ -86,7 +85,7 @@ try {
     const savedBeforeReset = await page.evaluate(() => localStorage.getItem('finance_dashboard_v1'));
     const persisted = restore(JSON.parse(savedBeforeReset));
     assert.equal(derive(persisted).assets[0].accounts[0].label, '架空ウォレット');
-    assert.deepEqual(persisted.claims.map(item => item.due), [1000]);
+    assert.deepEqual(persisted.monthlyEvents.map(item => item.due), [1000]);
     await page.getByRole('button', { name: 'データ初期化', exact: true }).click();
     await dialog.getByRole('button', { name: '初期化する' }).click();
     await page.getByRole('status').getByText('資産台帳のデータを初期化しました。').waitFor();
@@ -104,11 +103,12 @@ try {
     unavailable.months[0].expenses.categories[0].subcategories[0].amount_jpy = null;
     unavailable.months[0].claim_subcategory = null;
     await preview(unavailable);
-    await dialog.getByText(/2026年12月.*未取得/).waitFor();
+    await dialog.locator('.gaps').getByText(/2026年12月.*未取得/).waitFor();
     await dialog.getByRole('button', { name: '取り込む' }).click();
     await dialog.waitFor({ state: 'hidden' });
     await page.getByRole('status').getByText('データを取り込みました。').waitFor();
     await nav('請求').click();
+    await page.getByLabel('請求の対象年月').fill('2026-12');
     assert.ok(await page.getByRole('button', { name: '請求を確定' }).isDisabled());
     await page.locator('#view .gaps').getByText(/2026年12月.*未取得/).waitFor();
     const longName = '架空カテゴリー'.repeat(30);
@@ -123,6 +123,7 @@ try {
     await page.getByLabel('表示する年月').selectOption('2027-01');
     await page.locator('.metric').filter({ has: page.getByRole('heading', { name: '支出', exact: true }) }).getByText(yen(8000000000000)).waitFor();
     await nav('請求').click();
+    await page.getByLabel('請求の対象年月').fill('2027-01');
     await page.locator('summary').filter({ hasText: longName }).click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Long claim category overflows');
     const labels = ['ホーム', '請求', '履歴', '設定'];

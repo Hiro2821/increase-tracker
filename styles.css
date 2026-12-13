@@ -35,9 +35,9 @@
 body { margin: 0; color: var(--text); background: var(--background); line-height: 1.55; }
 [hidden] { display: none !important; }
 button, select, input, textarea { font: inherit; }
-button, select, input[type="file"], textarea { color: var(--text); }
+button, select, input, textarea { color: var(--text); }
 button, select { cursor: pointer; min-height: 44px; }
-button, select, textarea, input[type="month"] { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 13px; }
+button, select, textarea, input[type="month"], input[type="number"] { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 13px; }
 button:hover:not(:disabled) { filter: brightness(.93); }
 button:disabled { opacity: .48; cursor: default; }
 button, a { -webkit-tap-highlight-color: transparent; }

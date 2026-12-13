@@ -1,4 +1,4 @@
-export const VERSION = 1;
+export const VERSION = 2;
 export const yen = n => n == null ? '未取得' : new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'JPY' }).format(n);
 export const sum = values => {
   const total = values.reduce((total, value) => total + BigInt(value), 0n);
@@ -15,6 +15,14 @@ const timeOK = value => typeof value === 'string' && dateOK(value.slice(0, 10)) 
   Number.isFinite(Date.parse(value));
 const stable = value => Array.isArray(value) ? value.map(stable) : object(value) ?
   Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
+function groupMonths(rows) {
+  const grouped = new Map();
+  for (const row of rows) {
+    if (!grouped.has(row.month)) grouped.set(row.month, []);
+    grouped.get(row.month).push(row);
+  }
+  return grouped;
+}
 const same = (a, b) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
 export const fresh = () => ({ version: VERSION, imports: [], claims: [], claimKeys: null, theme: 'system' });
 
@@ -336,7 +344,28 @@ export function derive(state) {
   return { months, attempts, assets: assets.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || b.at.localeCompare(a.at)), latest: state.imports.reduce((at, entry) => entry.at > at ? entry.at : at, '') };
 }
 
-export function plan(state, payload) {
+function losesKnownCashflow(before, after) {
+  if (before.balance != null && after.balance == null) return true;
+  return ['income', 'expenses'].some(key => {
+    const old = before[key];
+    const next = after[key];
+    if (old?.total_jpy != null && next?.total_jpy == null) return true;
+    if (!old?.categories) return false;
+    if (!next?.categories) return true;
+    return old.categories.some(category => {
+      const current = next.categories.find(item => item.large_category === category.large_category);
+      if (!current) return next.total_jpy == null;
+      if ((category.amount_jpy != null && current.amount_jpy == null) ||
+          (category.subcategories && !current.subcategories)) return true;
+      return category.subcategories?.some(sub => {
+        const value = current.subcategories.find(item => item.middle_category === sub.middle_category);
+        return sub.amount_jpy != null && (value ? value.amount_jpy == null : current.amount_jpy == null);
+      });
+    });
+  });
+}
+
+export function plan(state, payload, { monthly = false } = {}) {
   const current = derive(state);
   const months = [];
   const notes = [];
@@ -344,9 +373,12 @@ export function plan(state, payload) {
   for (const entry of payload.months) {
     const existing = current.months.get(entry.month);
     const equal = existing && same({ ...existing, at: undefined }, entry);
-    if (equal && existing.at >= payload.at) notes.push(`${entry.month}　同一データ`);
+    const latest = current.attempts.get(entry.month);
+    if (monthly && latest && latest.at >= payload.at) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
+    else if (equal && existing.at >= payload.at) notes.push(`${entry.month}　同一データ`);
     else if (existing && existing.at >= payload.at) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
-    else if (existing && ((!entry.income && !entry.expenses && entry.balance === null) ||
+    else if (existing && ((monthly && losesKnownCashflow(existing, entry)) ||
+        (!entry.income && !entry.expenses && entry.balance === null) ||
         (existing.complete && (!entry.complete || (existing.status === 'final' && entry.status !== 'final'))))) {
       if (payload.at > current.attempts.get(entry.month).at) {
         retained.push(entry);
@@ -394,22 +426,11 @@ function legacyClaimSummary(state) {
   return { rows, unavailable, total: sum(rows.map(row => row.amount)), baseline: sum(rows.map(row => row.baseline)), delta, due: Math.max(delta, 0) };
 }
 
-export function claimSummary(state) {
-  const { months, attempts } = derive(state);
-  const baselines = new Map();
-  for (const claim of state.claims) {
-    for (const row of claim.rows) {
-      if (!baselines.has(row.month)) baselines.set(row.month, new Map());
-      baselines.get(row.month).set(row.key, row.amount);
-    }
-  }
-  const rows = [];
-  const gaps = [];
+function claimEvaluator(state, monthly = false) {
   const configured = state.claimKeys === null ? null : new Set(state.claimKeys);
   const active = (key, middle) => configured === null ? middle === '請求分' : configured.has(key);
-  function evaluate(entry) {
+  return function evaluate(entry, previous) {
     const entries = [];
-    const previous = baselines.get(entry.month) ?? new Map();
     const categories = entry.expenses?.categories;
     const missing = new Set();
     if (!categories && (configured === null || configured.size || previous.size)) missing.add('支出の大項目内訳が未取得');
@@ -425,27 +446,44 @@ export function claimSummary(state) {
       if (amounts.has(key)) continue;
       const [large] = JSON.parse(key);
       const category = categories?.find(item => item.large_category === large);
-      if (!categories || (category && !category.subcategories)) amounts.set(key, null);
-      else if (previous.has(key)) amounts.set(key, 0);
+      if (!categories || (category && !category.subcategories) ||
+          (monthly && (category ? category.amount_jpy == null : entry.expenses?.total_jpy == null))) amounts.set(key, null);
+      else if (monthly || previous.has(key)) amounts.set(key, 0);
     }
     for (const [key, amount] of amounts) {
       const [large, middle] = JSON.parse(key);
       const baseline = previous.get(key) ?? 0;
-      if (amount === null) {
+      if (amount === null && !monthly) {
         missing.add(`${large} ／ ${middle}の金額または内訳が未取得`);
         continue;
       }
-      const delta = sum([amount, -baseline]);
+      if (amount === null) missing.add(`${large} ／ ${middle}の金額または内訳が未取得`);
+      const delta = amount === null ? null : sum([amount, -baseline]);
       // Pending increases follow the filter. Credits against settled bills still belong to the ledger.
-      if (active(key, middle) || delta < 0) entries.push({ month: entry.month, key, large, middle, amount, baseline, delta });
+      if (active(key, middle) || delta < 0 || (monthly && previous.has(key))) entries.push({ month: entry.month, key, large, middle, amount, baseline, delta });
     }
     return { entries, missing };
   }
+}
+
+export function claimSummary(state) {
+  const { months, attempts } = derive(state);
+  const baselines = new Map();
+  for (const claim of state.claims) {
+    for (const row of claim.rows) {
+      if (!baselines.has(row.month)) baselines.set(row.month, new Map());
+      baselines.get(row.month).set(row.key, row.amount);
+    }
+  }
+  const rows = [];
+  const gaps = [];
+  const evaluate = claimEvaluator(state);
   for (const entry of months.values()) {
     const attempt = attempts.get(entry.month);
-    const original = evaluate(entry);
+    const previous = baselines.get(entry.month) ?? new Map();
+    const original = evaluate(entry, previous);
     if (attempt.at > entry.at) {
-      const latest = evaluate(attempt);
+      const latest = evaluate(attempt, previous);
       const nonzero = result => Object.fromEntries(result.entries.filter(row => row.amount !== 0 || row.baseline !== 0)
         .map(row => [row.key, row.amount]));
       const different = !same(nonzero(original), nonzero(latest));
@@ -478,9 +516,157 @@ export function appendClaim(state, kind, at, calculation = 2) {
   return { ...state, claims: [...state.claims, { at, kind, due: kind === 'bill' ? info.due : 0, rows }] };
 }
 
+// Monthly events carry explicit facts. Legacy claims are still replayed with their original rules.
+export function monthlyClaims(state, { legacyPolicy = false } = {}) {
+  const ledger = new Map();
+  const { months: storedMonths } = derive(state);
+  const get = month => {
+    if (!ledger.has(month)) ledger.set(month, {
+      month, paid: new Map(), history: [], corrections: [], unallocated: 0, legacy: false,
+      needsReview: false, reviewed: false, reviewedKeys: new Set(), observations: [], lastConfirmed: null
+    });
+    return ledger.get(month);
+  };
+  for (const record of state.imports) {
+    for (const entry of [...record.months, ...(record.retained ?? [])]) {
+      const month = get(entry.month);
+      month.legacy ||= !record.monthly;
+      month.observations.push({ ...entry, at: record.at, monthly: record.monthly });
+    }
+  }
+  for (const claim of state.claims) {
+    const byMonth = groupMonths(claim.rows);
+    for (const [month, rows] of byMonth) {
+      const item = get(month);
+      const changes = rows.map(row => ({ ...row, before: item.paid.get(row.key) ?? 0 }));
+      const delta = sum(changes.map(row => sum([row.amount, -row.before])));
+      for (const row of rows) item.paid.set(row.key, row.amount);
+      item.history.push({ ...claim, rows: changes, due: byMonth.size === 1 ? claim.due : null, delta });
+      if (claim.kind === 'bill') item.lastConfirmed = claim.at;
+      // A legacy bill could offset one month's negative difference against another month's bill.
+      // Its per-category baseline is retained as a reference until the user confirms the actual amount.
+      item.needsReview ||= state.legacyReviewMonths?.includes(month);
+    }
+  }
+  // Replay corrections and bills in their original order against the last legacy baseline.
+  for (const event of state.monthlyEvents ?? []) {
+    const item = get(event.month);
+    for (const row of event.rows) item.paid.set(row.key, row.amount);
+    item.unallocated = event.unallocated;
+    if (event.kind === 'bill') {
+      item.history.push(event);
+      item.lastConfirmed = event.at;
+    } else {
+      item.corrections.push(event);
+      item.reviewed ||= legacyPolicy || Boolean(event.reviewedKeys);
+      for (const key of event.reviewedKeys ?? []) item.reviewedKeys.add(key);
+    }
+  }
+  const evaluate = claimEvaluator(state, true);
+  return new Map([...ledger].map(([month, item]) => {
+    const observations = item.observations.sort((a, b) => b.at.localeCompare(a.at));
+    const latest = observations[0];
+    const usable = entry => entry.expenses?.categories && !evaluate(entry, item.paid).missing.size;
+    const stored = storedMonths.get(month);
+    const accepted = observations.find(entry => usable(entry) && (entry.monthly || entry.at === stored?.at));
+    const { entries, missing } = evaluate(accepted ?? latest ?? { month }, item.paid);
+    const hasData = Boolean(accepted);
+    const latestMissing = latest && (!usable(latest) || (!latest.monthly && accepted?.at !== latest.at &&
+      !same(entries, evaluate(latest, item.paid).entries)));
+    const gaps = latestMissing ? [{ month, reason: '最新の請求対象額を確認できません' +
+      (missing.size ? '（' + [...missing].join('、') + '）' : ''),
+      attemptedAt: latest.at, previousAt: accepted?.at }] : [];
+    const baseline = sum([...item.paid.values(), item.unallocated]);
+    // Previously billed categories remain visible, including subsequent refunds.
+    const total = hasData ? sum(entries.map(row => row.amount)) : null;
+    const due = hasData ? sum([total, -baseline]) : null;
+    const unknownCategory = entries.some(row => row.amount !== 0 &&
+      !item.paid.has(row.key) && !item.reviewedKeys.has(row.key));
+    const needsReview = legacyPolicy ?
+      !item.reviewed && (item.needsReview || (item.legacy && (!item.history.length || unknownCategory))) :
+      (!item.reviewed && (item.needsReview || (item.legacy && !item.history.length))) || (item.legacy && unknownCategory);
+    return [month, { ...item, needsReview, rows: entries, total, baseline, due, gaps, hasData,
+      held: entries.some(row => row.delta > 0 &&
+        !(state.claimKeys === null ? row.middle === '請求分' : state.claimKeys.includes(row.key))),
+      at: latest?.at, acceptedAt: accepted?.at }];
+  }));
+}
+
+export function makeMonthlyEvent(state, month, kind, at, input) {
+  return buildMonthlyEvent(state, month, kind, at, input);
+}
+
+function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, confirmReviewed } = {}, legacyPolicy = false) {
+  const info = monthlyClaims(state, { legacyPolicy }).get(month);
+  if (!monthOK(month) || !info || !timeOK(at)) throw new Error('対象年月のデータがありません。');
+  if (kind === 'bill' && (!info.hasData || info.gaps.length || info.needsReview || info.held || info.due <= 0)) {
+    throw new Error('確定できる未請求額がありません。');
+  }
+  if (kind === 'full' && (!info.hasData || info.gaps.length)) throw new Error('最新の請求対象額を確認してください。');
+  if (!['bill', 'full', 'manual'].includes(kind)) throw new Error('請求操作が無効です。');
+  if (total !== undefined && !Number.isSafeInteger(total)) throw new Error('整数の円額を入力してください。');
+  const rows = [];
+  const available = new Map(info.rows.map(row => [row.key, row.amount]));
+  const input = kind === 'manual' ? (amounts ?? []) : [...available];
+  for (const [key, amount] of input) {
+    if ((!available.has(key) && !info.paid.has(key)) || !Number.isSafeInteger(amount) ||
+        rows.some(row => row.key === key)) throw new Error('カテゴリーと整数の円額を確認してください。');
+    rows.push({ key, before: info.paid.get(key) ?? 0, amount });
+  }
+  const before = info.baseline;
+  const allocated = sum([before, -info.unallocated, ...rows.flatMap(row => [row.amount, -row.before])]);
+  let after = kind === 'manual' ? (total ?? sum([allocated, info.unallocated])) : info.total;
+  if (!Number.isSafeInteger(after)) throw new Error('整数の円額を入力してください。');
+  let unallocated = sum([after, -allocated]);
+  // With a single category the monthly total has an unambiguous allocation.
+  if (kind === 'manual' && total !== undefined && !rows.length &&
+      new Set([...available.keys(), ...info.paid.keys()]).size === 1) {
+    const key = available.keys().next().value ?? info.paid.keys().next().value;
+    rows.push({ key, before: info.paid.get(key) ?? 0, amount: after });
+    unallocated = 0;
+  } else if (!legacyPolicy && kind === 'manual' && total === undefined) {
+    // Attribute increases to already paid money before increasing the monthly total.
+    const increase = sum([allocated, -sum([...info.paid.values()])]);
+    unallocated = Math.max(0, info.unallocated - Math.max(0, increase));
+    after = sum([allocated, unallocated]);
+  }
+  const event = { type: 'monthlyClaim', month, kind, at, before, after, rows, unallocated,
+    ...(kind === 'bill' ? { due: info.due } : {}) };
+  if (legacyPolicy) return event;
+  event.policy = 2;
+  if (kind === 'bill') return event;
+  if (kind === 'manual' && total !== undefined) event.inputTotal = total;
+  if (unallocated < 0) throw new Error('月の合計がカテゴリー別請求済み額の合計を下回っています。両方の金額を確認してください。');
+  const unusual = after < 0 || after < before ||
+    (kind === 'manual' && after > before && (info.total == null || after > info.total)) ||
+    rows.some(row => row.amount < 0 || row.amount < row.before ||
+      (kind === 'manual' && row.amount > row.before && (available.get(row.key) == null || row.amount > available.get(row.key))));
+  if (reason !== undefined && (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 240)) {
+    throw new Error('訂正理由を240文字以内で入力してください。');
+  }
+  if (unusual && !reason) {
+    const error = new Error('減額・負の金額・対象額を超える金額を記録するには、返金・訂正理由を入力してください。');
+    error.code = 'correction-reason';
+    throw error;
+  }
+  if (reason !== undefined) event.reason = reason.trim();
+  if (info.needsReview) {
+    if (confirmReviewed !== true) throw new Error('この月の実際の請求済み額を確認してください。');
+    event.reviewedKeys = [...available.keys()].sort();
+  }
+  return event;
+}
+
+export function preMonthlyBackup(backup) {
+  const boundary = backup.events.findIndex(event => event.validationVersion === 3 || event.type === 'monthlyClaim');
+  const events = boundary < 0 ? backup.events : backup.events.slice(0, boundary);
+  return events.some(event => event.type === 'import' || event.type === 'claim') ?
+    { version: 1, theme: backup.preMonthlyTheme ?? backup.theme, events } : null;
+}
+
 export function restore(backup) {
-  if (!object(backup) || backup.version !== VERSION || !Array.isArray(backup.events)) throw new Error('対応するバックアップ形式ではありません。');
-  if (!['system', 'light', 'dark'].includes(backup.theme)) throw new Error('テーマ設定が無効です。');
+  if (!object(backup) || ![1, VERSION].includes(backup.version) || !Array.isArray(backup.events)) throw new Error('対応するバックアップ形式ではありません。');
+  if (![backup.theme, backup.preMonthlyTheme ?? backup.theme].every(theme => ['system', 'light', 'dark'].includes(theme))) throw new Error('テーマ設定が無効です。');
   function checkKeys(keys) {
     if (keys === null) return;
     if (!Array.isArray(keys) || keys.some(key => {
@@ -494,15 +680,40 @@ export function restore(backup) {
     if (event.type === 'import') {
       const parsed = validate(event.data, { legacyAssetCategories: event.validationVersion === undefined });
       if (parsed.errors.length) throw new Error(parsed.errors.join('\n'));
-      const update = plan(state, parsed.payload);
+      const update = plan(state, parsed.payload, { monthly: event.validationVersion === 3 });
       if (!update.changed) throw new Error('バックアップに重複した取り込みがあります。');
       if (!timeOK(event.savedAt)) throw new Error('取り込みの保存日時が無効です。');
-      return { ...state, imports: [...state.imports, { ...update.record, savedAt: event.savedAt }] };
+      return { ...state, imports: [...state.imports, { ...update.record, monthly: event.validationVersion === 3, savedAt: event.savedAt }] };
     }
     if (event.type === 'claim' && ['baseline', 'bill'].includes(event.kind) && timeOK(event.at) &&
         [undefined, 2].includes(event.calculation)) {
       // Version-one backups have no calculation marker. Replay them with their original rules.
-      return appendClaim(state, event.kind, event.at, event.calculation ?? 1);
+      if (state.monthlyEvents?.length || state.imports.some(record => record.monthly)) throw new Error('旧形式の請求履歴の順序が無効です。');
+      const next = appendClaim(state, event.kind, event.at, event.calculation ?? 1);
+      const claim = next.claims.at(-1);
+      const nets = [...groupMonths(claim.rows).values()].map(rows => sum(rows.map(row => {
+        const previous = state.claims.findLast(item => item.rows.some(old => old.month === row.month && old.key === row.key));
+        const baseline = previous?.rows.find(old => old.month === row.month && old.key === row.key)?.amount ?? 0;
+        return sum([row.amount, -baseline]);
+      })));
+      if (claim.kind === 'bill' && nets.some(amount => amount < 0) && nets.some(amount => amount > 0)) {
+        return { ...next, legacyReviewMonths: [...new Set([...(state.legacyReviewMonths ?? []),
+          ...claim.rows.map(row => row.month)])] };
+      }
+      return next;
+    }
+    if (event.type === 'monthlyClaim') {
+      if (![undefined, 2].includes(event.policy)) throw new Error('月別請求履歴の形式が無効です。');
+      const old = event.policy === undefined;
+      if (old && state.monthlyEvents?.some(item => item.policy === 2)) throw new Error('旧形式の月別請求履歴の順序が無効です。');
+      const expected = buildMonthlyEvent(state, event.month, event.kind, event.at, {
+        ...(event.kind === 'manual' ? {
+          amounts: event.rows.map(row => [row.key, row.amount]), total: old ? event.after : event.inputTotal
+        } : {}),
+        reason: event.reason, confirmReviewed: Array.isArray(event.reviewedKeys)
+      }, old);
+      if (!same(event, expected)) throw new Error('月別請求履歴の金額または内訳が一致しません。');
+      return { ...state, monthlyEvents: [...(state.monthlyEvents ?? []), expected] };
     }
     if (event.type === 'categories') {
       checkKeys(event.keys);

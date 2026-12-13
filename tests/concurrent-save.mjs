@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { claimSummary, derive, restore } from '../finance.mjs';
+import { monthlyClaims, derive, restore } from '../finance.mjs';
 import { sample } from './fictional.mjs';
 
 const require = createRequire(import.meta.url);
@@ -11,7 +11,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PAT
 const at = '2026-12-05T06:00:00Z';
 const statuses = {
   import: 'データを取り込みました。', bill: '請求を確定しました。', restore: 'バックアップを復元しました。',
-  reset: '資産台帳のデータを初期化しました。', categories: '請求対象を更新しました。', theme: 'テーマを変更しました。'
+  manual: '請求済み額を修正しました。', reset: '資産台帳のデータを初期化しました。', categories: '請求対象を更新しました。', theme: 'テーマを変更しました。'
 };
 const dialog = page => page.getByRole('dialog');
 const notice = (page, message) => page.getByRole('status').getByText(message, { exact: true });
@@ -24,6 +24,7 @@ const importedMonth = (month, day, claim) => sample({ month, at: `2026-12-${day}
 const secondMonth = importedMonth('2026-12', '09', 700);
 const november1200 = importedMonth('2026-11', '08', 1200);
 const november1500 = importedMonth('2026-11', '09', 1500);
+const currentImport = { ...initialImport, validationVersion: 3 };
 const restoration = backup({ ...initialImport, data: importedMonth('2026-10', '08', 400) });
 
 async function seed(page, payload) {
@@ -43,12 +44,17 @@ async function prepare(page, action, data) {
     await modal.getByLabel('JSONを貼り付け').fill(JSON.stringify(data));
     await modal.getByRole('button', { name: 'プレビュー' }).click();
     await modal.getByRole('heading', { name: '取り込みプレビュー' }).waitFor();
-    const baseline = modal.getByLabel('初回の請求基準額');
-    if (await baseline.count()) await baseline.selectOption('no');
     return modal.getByRole('button', { name: '取り込む', exact: true });
   }
-  if (action === 'bill') {
+  if (action === 'bill' || action === 'manual') {
     await nav(page, '請求').click();
+    await page.getByLabel('請求の対象年月').fill('2026-11');
+    if (action === 'manual') {
+      await page.getByRole('button', { name: '請求済み額を修正', exact: true }).click();
+      await modal.getByLabel('月の請求済み合計（円）').fill(String(data));
+      await modal.getByRole('button', { name: '修正内容を確認' }).click();
+      return modal.getByRole('button', { name: '修正する', exact: true });
+    }
     await page.getByRole('button', { name: '請求を確定', exact: true }).click();
     return modal.getByRole('button', { name: '確定する', exact: true });
   }
@@ -125,8 +131,8 @@ async function runRace({ label, base, first, second, months, bills, due, retry }
     const state = restore(persisted);
     assert.deepEqual([...derive(state).months.keys()].sort(), months);
     assert.deepEqual(state.claims.slice(0, expectedClaims.length), expectedClaims);
-    assert.deepEqual(state.claims.map(item => item.due), bills);
-    assert.equal(claimSummary(state).due, due);
+    assert.deepEqual([...state.claims, ...(state.monthlyEvents ?? [])].filter(item => item.kind === 'bill').map(item => item.due), bills);
+    assert.equal([...monthlyClaims(state).values()].reduce((sum, item) => sum + item.due, 0), due);
     assert.equal(state.claimKeys, null);
     if (second[0] === 'bill' && due === 0) {
       await nav(queued, '請求').click();
@@ -136,7 +142,7 @@ async function runRace({ label, base, first, second, months, bills, due, retry }
       await save(queued, retry.operation);
       const next = restore(JSON.parse(await read(queued)));
       assert.deepEqual([...derive(next).months.keys()].sort(), retry.months);
-      assert.equal(claimSummary(next).due, retry.due);
+      assert.equal([...monthlyClaims(next).values()].reduce((sum, item) => sum + item.due, 0), retry.due);
       assert.deepEqual(next.claims, state.claims);
     } else {
       await nav(queued, '設定').click();
@@ -160,10 +166,10 @@ async function readOnlyWithoutLocks() {
       });
     });
     const page = await context.newPage();
-    await seed(page, backup(initialImport));
+    await seed(page, backup(currentImport));
     const initial = await read(page);
     await page.getByRole('status').getByText(/読み取り専用/).waitFor();
-    for (const operation of [['import', secondMonth], ['bill'], ['restore', restoration], ['reset'], ['categories']]) {
+    for (const operation of [['import', secondMonth], ['bill'], ['manual', 500], ['restore', restoration], ['reset'], ['categories']]) {
       const [action, data] = operation;
       await (await prepare(page, action, data)).click();
       await dialog(page).getByRole('alert').getByText(/読み取り専用/).waitFor();
@@ -188,9 +194,11 @@ try {
     months: ['2026-11'], bills: [], due: 1000, retry: { operation: ['import', secondMonth], months: ['2026-11', '2026-12'], due: 1700 } });
   await runRace({ label: '同じ月の同時更新', base: backup(initialImport), first: ['import', november1200], second: ['import', november1500],
     months: ['2026-11'], bills: [], due: 1200, retry: { operation: ['import', november1500], months: ['2026-11'], due: 1500 } });
-  await runRace({ label: '同じ請求の同時確定', base: backup(initialImport), first: ['bill'], second: ['bill'],
+  await runRace({ label: '同じ請求の同時確定', base: backup(currentImport), first: ['bill'], second: ['bill'],
     months: ['2026-11'], bills: [1000], due: 0 });
-  await runRace({ label: '取り込みと請求確定', base: backup(initialImport), first: ['bill'], second: ['import', secondMonth],
+  await runRace({ label: '同じ月の請求済み額の同時修正', base: backup(currentImport),
+    first: ['manual', 400], second: ['manual', 800], months: ['2026-11'], bills: [], due: 600 });
+  await runRace({ label: '取り込みと請求確定', base: backup(currentImport), first: ['bill'], second: ['import', secondMonth],
     months: ['2026-11'], bills: [1000], due: 0, retry: { operation: ['import', secondMonth], months: ['2026-11', '2026-12'], due: 700 } });
   await runRace({ label: 'バックアップ復元と通常保存', base: backup(initialImport, initialBill), first: ['import', secondMonth], second: ['restore', restoration],
     months: ['2026-11', '2026-12'], bills: [1000], due: 700 });
