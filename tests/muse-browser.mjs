@@ -11,6 +11,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PAT
 
 try {
   const context = await browser.newContext({ acceptDownloads: true, timezoneId: 'Asia/Tokyo' });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
   const errors = [];
@@ -47,16 +48,19 @@ try {
     month.claim_subcategory[0].amount_jpy = amount;
     return data;
   }
-  const due = page.locator('section').filter({ has: page.getByRole('heading', { name: '未請求額', exact: true }) }).locator('.amount');
+  const due = page.getByRole('heading', { name: '未請求額', exact: true }).locator('..').locator(':scope > .amount');
   async function expectDue(expected) {
     await due.and(page.getByText(expected, { exact: true })).waitFor();
   }
   await preview(museSample());
-  await dialog.getByLabel('初回の請求基準額').selectOption('yes');
   await importData();
   await nav('請求').click();
+  await page.getByRole('button', { name: '2026年12月', exact: true }).click();
+  await expectDue(yen(1000));
+  await page.getByRole('button', { name: '全額を請求済みに設定' }).click();
+  await saveAndWait('修正する', '請求済み額を修正しました。');
   await expectDue(yen(0));
-  await page.locator('#view .row').filter({ hasText: '初期基準額設定' }).getByText(yen(1000)).waitFor();
+  await page.locator('summary').getByText(/￥0 → ￥1,000/).waitFor();
 
   const failed = updatedMuse('11', 1600);
   failed.assets = null;
@@ -65,7 +69,7 @@ try {
   await preview(failed);
   await dialog.getByText(/最新取得日時.*保存済み集計の取得日時/).waitFor();
   await importData();
-  await expectDue('未取得');
+  await expectDue(yen(0));
   assert.ok(await page.getByRole('button', { name: '請求を確定' }).isDisabled());
   const gap = page.locator('#view .gaps');
   await gap.getByText(/2026\/12\/11.*2026\/12\/10/).waitFor();
@@ -73,7 +77,13 @@ try {
   await page.getByLabel('表示する年月').selectOption('2026-12');
   await page.locator('.metric').filter({ has: page.getByRole('heading', { name: '支出', exact: true }) }).getByText(yen(1000)).waitFor();
 
-  await preview(updatedMuse('12', 1600));
+  await nav('請求').click();
+  await page.getByRole('button', { name: 'Museプロンプト' }).click();
+  await page.getByRole('status').getByText('Muse用プロンプトをコピーしました。').waitFor();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /対象年月は 2026-12/);
+  await page.evaluate(text => navigator.clipboard.writeText(text), JSON.stringify(updatedMuse('12', 1600)));
+  await page.getByRole('button', { name: 'JSON取り込み', exact: true }).click();
+  await dialog.getByRole('heading', { name: '取り込みプレビュー' }).waitFor();
   await importData();
   await nav('請求').click();
   await expectDue(yen(600));
@@ -87,7 +97,7 @@ try {
   const exported = await readFile(await download.path());
   const backup = JSON.parse(exported);
   assert.equal(backup.events.filter(event => event.type === 'import').length, 3);
-  assert.equal(backup.events.filter(event => event.type === 'claim').length, 2);
+  assert.equal(backup.events.filter(event => event.type === 'monthlyClaim').length, 2);
   await page.getByRole('button', { name: 'データ初期化' }).click();
   await saveAndWait('初期化する', '資産台帳のデータを初期化しました。');
   await page.getByRole('button', { name: 'JSON復元' }).click();
@@ -97,9 +107,9 @@ try {
   await nav('請求').click();
   await expectDue(yen(0));
   await page.locator('#view .row').filter({ hasText: '請求確定' }).getByText(yen(600)).waitFor();
-  await page.locator('#view .row').filter({ hasText: '初期基準額設定' }).getByText(yen(1000)).waitFor();
+  await page.locator('summary').getByText(/￥0 → ￥1,000/).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Muse互換JSONで初期基準額設定、取得失敗、既存月の保持、再取得、請求確定、バックアップ復元 OK');
+  console.log('Muse互換JSONで月別プロンプトとクリップボード取り込み、全額請求済みへの修正、取得失敗、既存月の保持、再取得、請求確定、バックアップ復元 OK');
 } finally {
   await browser.close();
 }

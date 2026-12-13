@@ -18,8 +18,9 @@ const files = new Map(await Promise.all([...types].map(async ([name]) => [
 ])));
 const scope = '/increase-tracker/';
 const original = files.get('sw.js').toString();
-const updated = original.replace(/CACHE_PREFIX \+ '\d+'/,
+const nextCache = script => script.replace(/CACHE_PREFIX \+ '\d+'/,
   expression => expression.replace(/\d+/, version => String(Number(version) + 1)));
+const updated = nextCache(original);
 assert.notEqual(original, updated);
 const server = createServer((req, res) => {
   const path = new URL(req.url, 'http://localhost').pathname;
@@ -68,9 +69,34 @@ try {
   assert.ok(cacheNames.includes('unrelated-cache'));
   await page.getByRole('navigation').getByRole('button', { name: '履歴' }).click();
   await page.locator('.row').filter({ hasText: '請求確定' }).getByText('￥1,000').waitFor();
+  await page.getByRole('navigation').getByRole('button', { name: '設定', exact: true }).click();
+  const legacyDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '移行前のJSONを保存' }).click();
+  const download = await legacyDownload;
+  assert.deepEqual(JSON.parse(await readFile(await download.path())), JSON.parse(saved));
+  const nav = label => page.getByRole('navigation').getByRole('button', { name: label, exact: true });
+  await nav('請求').click();
+  await page.getByRole('button', { name: '2026年11月', exact: true }).click();
+  await page.getByRole('button', { name: '請求済み額を修正', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('月の請求済み合計（円）').fill('1200');
+  await dialog.getByRole('button', { name: '修正内容を確認' }).click();
+  await dialog.getByRole('button', { name: '修正する', exact: true }).click();
+  await page.getByRole('status').getByText('請求済み額を修正しました。').waitFor();
+  const migrated = await page.evaluate(key => localStorage.getItem(key), key);
+  assert.equal(JSON.parse(migrated).version, 2);
+  files.set('sw.js', nextCache(updated));
+  await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+  await refresh.waitFor();
+  await Promise.all([page.waitForEvent('load'), refresh.click()]);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key), migrated);
   await context.setOffline(true);
   await page.reload();
   await page.getByRole('heading', { name: '資産ダッシュボード' }).waitFor();
+  await nav('請求').click();
+  await page.getByRole('button', { name: '2026年11月', exact: true }).click();
+  await page.getByText('返金・減額訂正', { exact: true }).first().waitFor();
+  await page.locator('summary').getByText(/￥1,000 → ￥1,200/).waitFor();
   console.log('PWA更新通知、旧キャッシュ削除、既存データと請求履歴の保持、更新後のオフライン再読込 OK');
 } finally {
   await browser?.close();
