@@ -82,7 +82,7 @@ test('refund remains a signed balance for its own month after another month is b
   backup = change(backup, dec, 'bill');
   assert.equal(view(backup, dec).history[0].due, 500);
   assert.equal(view(backup, nov).due, -200);
-  backup = change(backup, nov, 'manual', { total: 800 });
+  backup = change(backup, nov, 'manual', { total: 800, reason: '返金を確認' });
   assert.equal(view(backup, nov).due, 0);
   assert.equal(view(backup, nov).history[0].due, 1000);
   assert.deepEqual(view(backup, nov).corrections[0].rows.map(row => [row.before, row.amount]), [[1000, 800]]);
@@ -102,8 +102,8 @@ test('manual month and category corrections round-trip without guessing the allo
   assert.equal(view(backup, nov).unallocated, 400);
   assert.equal(view(backup, nov).due, 800);
   backup = change(backup, nov, 'manual', { amounts: [[pair('架空の別カテゴリー', '請求分'), 150]] });
-  assert.equal(view(backup, nov).baseline, 550);
-  assert.deepEqual(view(backup, nov).corrections.map(event => [event.before, event.after]), [[0, 400], [400, 550]]);
+  assert.equal(view(backup, nov).baseline, 400);
+  assert.deepEqual(view(backup, nov).corrections.map(event => [event.before, event.after]), [[0, 400], [400, 400]]);
   backup = change(backup, nov, 'full');
   const restored = JSON.parse(JSON.stringify(backup));
   assert.deepEqual(view(restored, nov), view(backup, nov));
@@ -124,7 +124,7 @@ test('legacy cross-month offsets and unrecorded historical bills require review'
   backup = append(backup, legacyImport(source(oct, 200, '03')));
   assert.deepEqual(restore(backup).claims.map(item => item.due), [1000, 300]);
   for (const month of [oct, nov, dec]) assert.equal(view(backup, month).needsReview, true);
-  backup = change(backup, nov, 'manual', { total: 1000 });
+  backup = change(backup, nov, 'manual', { total: 1000, reason: '旧相殺の実額を確認', confirmReviewed: true });
   assert.equal(view(backup, nov).needsReview, false);
   assert.equal(view(backup, nov).due, -200);
   assert.equal(view(backup, dec).needsReview, true);
@@ -140,4 +140,84 @@ test('a zero-amount retrieval is distinct from an unacquired month', () => {
   assert.equal(view(backup, dec).due, 0);
   assert.equal(view(backup, nov).hasData, false);
   assert.equal(view(backup, nov).due, null);
+});
+
+test('unusual paid input requires a reason and a supported yen amount', () => {
+  let backup = change(importData(empty(), source(nov, 1000)), nov, 'bill');
+  const reason = '架空の返金記録を確認';
+  for (const total of [-100, 600, 1100]) {
+    assert.throws(() => change(backup, nov, 'manual', { total }), /理由/);
+    assert.throws(() => change(backup, nov, 'manual', { total, reason: ' ' }), /理由/);
+  }
+  for (const total of [1.25, Infinity, Number.MAX_SAFE_INTEGER + 1, '900', null]) {
+    assert.throws(() => change(backup, nov, 'manual', { total, reason }), /円額/);
+  }
+  const key = view(backup, nov).rows[0].key;
+  assert.throws(() => change(backup, nov, 'manual', { amounts: [[key, 800]], total: 700, reason }), /合計を下回って/);
+  assert.throws(() => change(backup, nov, 'manual', { amounts: [[key, -100]] }), /理由/);
+  backup = change(backup, nov, 'manual', { total: -100, reason });
+  const restored = view(JSON.parse(JSON.stringify(backup)), nov);
+  assert.equal(restored.baseline, -100);
+  assert.equal(restored.rows[0].baseline, -100);
+  assert.equal(restored.corrections[0].reason, reason);
+  const removedReason = JSON.parse(JSON.stringify(backup));
+  delete removedReason.events.at(-1).reason;
+  assert.throws(() => restore(removedReason), /理由/);
+});
+
+test('partially paid legacy month retains its known baseline on same-month reacquisition', () => {
+  let backup = append(empty(), legacyImport(source(nov, 300)));
+  backup = append(backup, { type: 'claim', calculation: 2, kind: 'bill', at });
+  backup = append(backup, legacyImport(source(nov, 1000, '02')));
+  assert.equal(view(backup, nov).needsReview, false);
+  assert.equal(view(backup, nov).due, 700);
+  const revised = source(nov, 1200, '03');
+  backup = importData(backup, revised);
+  assert.equal(importData(backup, revised), backup);
+  assert.equal(view(backup, nov).baseline, 300);
+  assert.equal(view(backup, nov).due, 900);
+  backup = change(backup, nov, 'bill');
+  assert.equal(view(backup, nov).due, 0);
+  assert.throws(() => change(backup, nov, 'bill'), /確定できる未請求額/);
+});
+
+test('legacy paid review remains scoped to the known categories after settings change', () => {
+  const data = source(nov, 1000);
+  const expense = data.months[0].expenses;
+  const activeKey = pair(expense.categories[0].large_category, '請求分');
+  const newKey = pair('交通費', '交通');
+  expense.categories.push({
+    large_category: '交通費', amount_jpy: 200,
+    subcategories: [{ middle_category: '交通', amount_jpy: 200 }]
+  });
+  expense.total_jpy += 200;
+  data.months[0].balance_jpy -= 200;
+
+  let backup = append(empty(), legacyImport(data));
+  assert.throws(() => change(backup, nov, 'bill'), /確定できる未請求額/);
+  assert.throws(() => change(backup, nov, 'manual', { total: 400 }), /実際の請求済み額/);
+  backup = change(backup, nov, 'manual', { total: 400, confirmReviewed: true });
+  assert.equal(view(backup, nov).needsReview, false);
+  backup = append(backup, { type: 'categories', keys: [activeKey, newKey] });
+  assert.equal(view(backup, nov).baseline, 400);
+  assert.equal(view(backup, nov).needsReview, true);
+  assert.throws(() => change(backup, nov, 'bill'), /確定できる未請求額/);
+  backup = change(backup, nov, 'manual', { amounts: [[newKey, 100]], confirmReviewed: true });
+  const restored = view(JSON.parse(JSON.stringify(backup)), nov);
+  assert.equal(restored.needsReview, false);
+  assert.equal(restored.baseline, 500);
+  assert.equal(restored.unallocated, 0);
+  assert.deepEqual(restored.corrections.at(-1).reviewedKeys, [activeKey, newKey].sort());
+});
+
+test('a backup written before the stricter correction policy retains its original events', () => {
+  let backup = importData(empty(), source(nov, 1000));
+  const key = view(backup, nov).rows[0].key;
+  backup = append(backup, { type: 'monthlyClaim', month: nov, kind: 'manual', at,
+    before: 0, after: -100, rows: [{ key, before: 0, amount: -100 }], unallocated: 0 });
+  assert.equal(view(backup, nov).baseline, -100);
+  assert.equal(view(backup, nov).corrections[0].after, -100);
+  backup = change(backup, nov, 'manual', { total: 600 });
+  assert.equal(view(backup, nov).baseline, 600);
+  assert.equal(view(backup, nov).corrections.length, 2);
 });

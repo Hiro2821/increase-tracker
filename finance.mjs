@@ -517,13 +517,13 @@ export function appendClaim(state, kind, at, calculation = 2) {
 }
 
 // Monthly events carry explicit facts. Legacy claims are still replayed with their original rules.
-export function monthlyClaims(state) {
+export function monthlyClaims(state, { legacyPolicy = false } = {}) {
   const ledger = new Map();
   const { months: storedMonths } = derive(state);
   const get = month => {
     if (!ledger.has(month)) ledger.set(month, {
       month, paid: new Map(), history: [], corrections: [], unallocated: 0, legacy: false,
-      needsReview: false, reviewed: false, observations: [], lastConfirmed: null
+      needsReview: false, reviewed: false, reviewedKeys: new Set(), observations: [], lastConfirmed: null
     });
     return ledger.get(month);
   };
@@ -558,7 +558,8 @@ export function monthlyClaims(state) {
       item.lastConfirmed = event.at;
     } else {
       item.corrections.push(event);
-      item.reviewed = true;
+      item.reviewed ||= legacyPolicy || Boolean(event.reviewedKeys);
+      for (const key of event.reviewedKeys ?? []) item.reviewedKeys.add(key);
     }
   }
   const evaluate = claimEvaluator(state, true);
@@ -579,8 +580,11 @@ export function monthlyClaims(state) {
     // Previously billed categories remain visible, including subsequent refunds.
     const total = hasData ? sum(entries.map(row => row.amount)) : null;
     const due = hasData ? sum([total, -baseline]) : null;
-    const needsReview = !item.reviewed && (item.needsReview ||
-      (item.legacy && (!item.history.length || entries.some(row => row.amount !== 0 && !item.paid.has(row.key)))));
+    const unknownCategory = entries.some(row => row.amount !== 0 &&
+      !item.paid.has(row.key) && !item.reviewedKeys.has(row.key));
+    const needsReview = legacyPolicy ?
+      !item.reviewed && (item.needsReview || (item.legacy && (!item.history.length || unknownCategory))) :
+      (!item.reviewed && (item.needsReview || (item.legacy && !item.history.length))) || (item.legacy && unknownCategory);
     return [month, { ...item, needsReview, rows: entries, total, baseline, due, gaps, hasData,
       held: entries.some(row => row.delta > 0 &&
         !(state.claimKeys === null ? row.middle === '請求分' : state.claimKeys.includes(row.key))),
@@ -588,14 +592,19 @@ export function monthlyClaims(state) {
   }));
 }
 
-export function makeMonthlyEvent(state, month, kind, at, { amounts, total } = {}) {
-  const info = monthlyClaims(state).get(month);
+export function makeMonthlyEvent(state, month, kind, at, input) {
+  return buildMonthlyEvent(state, month, kind, at, input);
+}
+
+function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, confirmReviewed } = {}, legacyPolicy = false) {
+  const info = monthlyClaims(state, { legacyPolicy }).get(month);
   if (!monthOK(month) || !info || !timeOK(at)) throw new Error('対象年月のデータがありません。');
   if (kind === 'bill' && (!info.hasData || info.gaps.length || info.needsReview || info.held || info.due <= 0)) {
     throw new Error('確定できる未請求額がありません。');
   }
   if (kind === 'full' && (!info.hasData || info.gaps.length)) throw new Error('最新の請求対象額を確認してください。');
   if (!['bill', 'full', 'manual'].includes(kind)) throw new Error('請求操作が無効です。');
+  if (total !== undefined && !Number.isSafeInteger(total)) throw new Error('整数の円額を入力してください。');
   const rows = [];
   const available = new Map(info.rows.map(row => [row.key, row.amount]));
   const input = kind === 'manual' ? (amounts ?? []) : [...available];
@@ -606,18 +615,46 @@ export function makeMonthlyEvent(state, month, kind, at, { amounts, total } = {}
   }
   const before = info.baseline;
   const allocated = sum([before, -info.unallocated, ...rows.flatMap(row => [row.amount, -row.before])]);
-  const after = kind === 'manual' ? (total ?? sum([allocated, info.unallocated])) : info.total;
+  let after = kind === 'manual' ? (total ?? sum([allocated, info.unallocated])) : info.total;
   if (!Number.isSafeInteger(after)) throw new Error('整数の円額を入力してください。');
-  const unallocated = sum([after, -allocated]);
+  let unallocated = sum([after, -allocated]);
   // With a single category the monthly total has an unambiguous allocation.
   if (kind === 'manual' && total !== undefined && !rows.length &&
       new Set([...available.keys(), ...info.paid.keys()]).size === 1) {
     const key = available.keys().next().value ?? info.paid.keys().next().value;
     rows.push({ key, before: info.paid.get(key) ?? 0, amount: after });
-    return { type: 'monthlyClaim', month, kind, at, before, after, rows, unallocated: 0 };
+    unallocated = 0;
+  } else if (!legacyPolicy && kind === 'manual' && total === undefined) {
+    // Attribute increases to already paid money before increasing the monthly total.
+    const increase = sum([allocated, -sum([...info.paid.values()])]);
+    unallocated = Math.max(0, info.unallocated - Math.max(0, increase));
+    after = sum([allocated, unallocated]);
   }
-  return { type: 'monthlyClaim', month, kind, at, before, after, rows, unallocated,
+  const event = { type: 'monthlyClaim', month, kind, at, before, after, rows, unallocated,
     ...(kind === 'bill' ? { due: info.due } : {}) };
+  if (legacyPolicy) return event;
+  event.policy = 2;
+  if (kind === 'bill') return event;
+  if (kind === 'manual' && total !== undefined) event.inputTotal = total;
+  if (unallocated < 0) throw new Error('月の合計がカテゴリー別請求済み額の合計を下回っています。両方の金額を確認してください。');
+  const unusual = after < 0 || after < before ||
+    (kind === 'manual' && after > before && (info.total == null || after > info.total)) ||
+    rows.some(row => row.amount < 0 || row.amount < row.before ||
+      (kind === 'manual' && row.amount > row.before && (available.get(row.key) == null || row.amount > available.get(row.key))));
+  if (reason !== undefined && (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 240)) {
+    throw new Error('訂正理由を240文字以内で入力してください。');
+  }
+  if (unusual && !reason) {
+    const error = new Error('減額・負の金額・対象額を超える金額を記録するには、返金・訂正理由を入力してください。');
+    error.code = 'correction-reason';
+    throw error;
+  }
+  if (reason !== undefined) event.reason = reason.trim();
+  if (info.needsReview) {
+    if (confirmReviewed !== true) throw new Error('この月の実際の請求済み額を確認してください。');
+    event.reviewedKeys = [...available.keys()].sort();
+  }
+  return event;
 }
 
 export function preMonthlyBackup(backup) {
@@ -666,9 +703,15 @@ export function restore(backup) {
       return next;
     }
     if (event.type === 'monthlyClaim') {
-      const expected = makeMonthlyEvent(state, event.month, event.kind, event.at, event.kind === 'manual' ? {
-        amounts: event.rows.map(row => [row.key, row.amount]), total: event.after
-      } : {});
+      if (![undefined, 2].includes(event.policy)) throw new Error('月別請求履歴の形式が無効です。');
+      const old = event.policy === undefined;
+      if (old && state.monthlyEvents?.some(item => item.policy === 2)) throw new Error('旧形式の月別請求履歴の順序が無効です。');
+      const expected = buildMonthlyEvent(state, event.month, event.kind, event.at, {
+        ...(event.kind === 'manual' ? {
+          amounts: event.rows.map(row => [row.key, row.amount]), total: old ? event.after : event.inputTotal
+        } : {}),
+        reason: event.reason, confirmReviewed: Array.isArray(event.reviewedKeys)
+      }, old);
       if (!same(event, expected)) throw new Error('月別請求履歴の金額または内訳が一致しません。');
       return { ...state, monthlyEvents: [...(state.monthlyEvents ?? []), expected] };
     }

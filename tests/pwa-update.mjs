@@ -41,7 +41,8 @@ try {
   const key = 'finance_dashboard_v1';
   const saved = JSON.stringify({ version: 1, theme: 'dark', events: [
     { type: 'import', data: sample(), savedAt: '2026-12-01T01:00:00Z' },
-    { type: 'claim', kind: 'bill', at: '2026-12-01T01:00:00Z' }
+    { type: 'claim', kind: 'bill', at: '2026-12-01T01:00:00Z' },
+    { type: 'import', data: sample({ month: '2026-10', at: '2026-12-02T01:00:00Z' }), savedAt: '2026-12-02T01:00:00Z' }
   ] });
   const oldCache = await page.evaluate(async ([key, saved]) => {
     localStorage.setItem(key, saved);
@@ -76,10 +77,24 @@ try {
   assert.deepEqual(JSON.parse(await readFile(await download.path())), JSON.parse(saved));
   const nav = label => page.getByRole('navigation').getByRole('button', { name: label, exact: true });
   await nav('請求').click();
+  const dialog = page.getByRole('dialog');
+  const bill = page.getByRole('button', { name: '請求を確定', exact: true });
+  await page.getByRole('button', { name: '2026年10月', exact: true }).click();
+  assert.ok(await bill.isDisabled());
+  await page.getByRole('button', { name: '請求済み額を修正', exact: true }).click();
+  await dialog.getByLabel('月の請求済み合計（円）').fill('400');
+  await dialog.getByRole('button', { name: '修正内容を確認' }).click();
+  assert.ok(await dialog.getByRole('button', { name: '修正する', exact: true }).isDisabled());
+  await dialog.getByLabel('この月の実際の請求済み金額を確認しました').check();
+  await dialog.getByRole('button', { name: '修正する', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await bill.isEnabled());
   await page.getByRole('button', { name: '2026年11月', exact: true }).click();
   await page.getByRole('button', { name: '請求済み額を修正', exact: true }).click();
-  const dialog = page.getByRole('dialog');
   await dialog.getByLabel('月の請求済み合計（円）').fill('1200');
+  await dialog.getByRole('button', { name: '修正内容を確認' }).click();
+  await dialog.getByRole('alert').getByText(/理由を入力/).waitFor();
+  await dialog.getByLabel('返金・訂正理由').fill('架空の過払い記録');
   await dialog.getByRole('button', { name: '修正内容を確認' }).click();
   await dialog.getByRole('button', { name: '修正する', exact: true }).click();
   await page.getByRole('status').getByText('請求済み額を修正しました。').waitFor();
@@ -96,7 +111,8 @@ try {
   await nav('請求').click();
   await page.getByRole('button', { name: '2026年11月', exact: true }).click();
   await page.getByText('返金・減額訂正', { exact: true }).first().waitFor();
-  await page.locator('summary').getByText(/￥1,000 → ￥1,200/).waitFor();
+  await page.locator('summary').getByText(/￥1,000 → ￥1,200/).click();
+  await page.getByText(/返金・訂正理由.*架空の過払い記録/).waitFor();
   console.log('PWA更新通知、旧キャッシュ削除、既存データと請求履歴の保持、更新後のオフライン再読込 OK');
 } finally {
   await browser?.close();

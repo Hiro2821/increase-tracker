@@ -3,10 +3,6 @@ import { createRequire } from 'node:module';
 import { sample } from './fictional.mjs';
 import { musePromptForMonth } from '../muse.mjs';
 
-const pagePrompt = page => page.evaluate(() => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-}).then(month => musePromptForMonth(month));
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 const url = process.env.TEST_URL ?? 'http://localhost:3000/increase-tracker/';
@@ -55,7 +51,7 @@ try {
     assert.ok(left.height >= 44 && left.x + left.width <= right.x);
     await copyHome.click();
     await page.getByRole('status').getByText('Muse用プロンプトをコピーしました。').waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await pagePrompt(page));
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), musePromptForMonth());
     assert.equal(await dialog.count(), 0);
     await page.evaluate(text => navigator.clipboard.writeText(text), valid);
     await importHome.click();
@@ -83,7 +79,7 @@ try {
     const paste = dialog.getByRole('button', { name: 'クリップボードから貼り付け' });
     await copy.click();
     await dialog.getByRole('status').getByText('Muse用プロンプトをコピーしました。').waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await pagePrompt(page));
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), musePromptForMonth());
     const file = dialog.getByLabel('JSONファイル', { exact: true });
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), dialog.getByText('JSONファイルを選択', { exact: true }).click()]);
     await chooser.setFiles({ name: fileName, mimeType: 'application/json', buffer: Buffer.from('{}') });
@@ -115,7 +111,7 @@ try {
     await assertFit(page, 'Settings prompt dialog');
     await dialog.getByRole('button', { name: 'Muse用プロンプトをコピー' }).click();
     await dialog.getByRole('status').getByText('Muse用プロンプトをコピーしました。').waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), await pagePrompt(page));
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), musePromptForMonth());
     await dialog.getByRole('button', { name: '閉じる' }).click();
     await page.getByRole('button', { name: 'データ初期化' }).click();
     await assertFit(page, 'Confirmation dialog');
@@ -146,7 +142,7 @@ try {
     const dialog = page.getByRole('dialog');
     await page.getByRole('button', { name: 'Museプロンプト', exact: true }).click();
     await page.getByRole('status').getByText(/手動でコピー/).waitFor();
-    assert.equal(await page.getByLabel('Muse用データ取得プロンプト').inputValue(), await pagePrompt(page));
+    assert.equal(await page.getByLabel('Muse用データ取得プロンプト').inputValue(), musePromptForMonth());
     assert.equal(await dialog.count(), 0);
     await page.getByRole('button', { name: 'JSON取り込み', exact: true }).click();
     await dialog.getByText(/クリップボードを読み取れませんでした/).waitFor();
@@ -157,7 +153,7 @@ try {
     assert.equal(await textarea.inputValue(), valid);
     await dialog.getByRole('button', { name: 'Muse用プロンプトをコピー' }).click();
     await dialog.getByRole('status').getByText(/プロンプト欄の文章を手動でコピー/).waitFor();
-    assert.equal(await dialog.getByLabel('Muse用データ取得プロンプト').inputValue(), await pagePrompt(page));
+    assert.equal(await dialog.getByLabel('Muse用データ取得プロンプト').inputValue(), musePromptForMonth());
     assert.equal(await textarea.inputValue(), valid);
     await assertFit(page, 'Dark dialog after denied clipboard permissions');
     await dialog.getByRole('button', { name: 'プレビュー' }).click();

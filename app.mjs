@@ -161,7 +161,7 @@ function renderHome({ months, assets, latest }) {
     claim?.due < 0 && p('返金・減額訂正', 'muted'), claim && claimGaps(claim),
     el('div', 'actions', button('請求を確認', () => selectBillingMonth(month))));
   const updated = card('最終データ取得', el('strong', 'number', date(latest)), el('div', 'actions', button('取り込み履歴', () => go('history'))));
-  view.append(homeActions(month), hero, monthly, grid(due, updated));
+  view.append(homeActions(), hero, monthly, grid(due, updated));
 }
 function claimHistory(month) {
   const items = month === undefined ? [...state.claims, ...(state.monthlyEvents ?? [])] : month.history;
@@ -218,7 +218,7 @@ function renderClaims() {
   if (claim?.unallocated) details.append(row('カテゴリー未配分の請求済み額', yen(claim.unallocated)));
   const confirm = button('請求を確定', () => openBillingEvent(month, 'bill'), 'primary');
   confirm.disabled = !claim?.hasData || claim.gaps.length > 0 || claim.needsReview || claim.held || claim.due <= 0;
-  const full = button('全額を請求済みに設定', () => openBillingEvent(month, 'full'));
+  const full = button('全額を請求済みに設定', () => openBillingEvent(month, 'full', {}, saved, { claim }));
   full.disabled = !claim?.hasData || claim.gaps.length > 0;
   const manual = button('請求済み額を修正', () => openPaidEditor(month, claim));
   manual.disabled = !claim;
@@ -227,6 +227,7 @@ function renderClaims() {
     [...claim.corrections].reverse().map(item => {
       const entry = el('details', '', el('summary', '',
         `${monthLabel(item.month)} ／ ${date(item.at)} ／ ${yen(item.before)} → ${yen(item.after)}`));
+      if (item.reason) entry.append(p(`返金・訂正理由　${item.reason}`));
       for (const change of item.rows) entry.append(row(JSON.parse(change.key).join(' ／ '),
         `${yen(change.before)} → ${yen(change.amount)}`));
       return entry;
@@ -432,7 +433,7 @@ function inputFile() {
   node.setAttribute('aria-label', 'JSONファイル');
   return node;
 }
-function promptField(month = (page === 'claims' ? billingMonth : page === 'home' ? selectedMonth : '') || localMonth()) {
+function promptField(month = page === 'claims' ? billingMonth || localMonth() : null) {
   const field = el('textarea', '');
   field.value = musePromptForMonth(month, state.claimKeys);
   field.readOnly = true;
@@ -578,13 +579,13 @@ function previewImport(data) {
     el('div', 'actions', button('戻る', () => openImport()), apply));
 }
 
-function openPaidEditor(month, claim) {
+function openPaidEditor(month, claim, kind = 'manual') {
   const base = saved;
   const total = el('input', '');
   total.type = 'number';
   total.step = '1';
   total.value = claim.baseline;
-  const fields = claim.rows.map(item => {
+  const fields = (kind === 'manual' ? claim.rows : []).map(item => {
     const input = el('input', '');
     input.type = 'number';
     input.step = '1';
@@ -593,9 +594,16 @@ function openPaidEditor(month, claim) {
   });
   const error = p('', 'errors');
   error.setAttribute('role', 'alert');
-  const form = el('form', 'stack', el('label', 'stack', '月の請求済み合計（円）', total),
-    p('月の合計またはカテゴリー別金額を入力してください。複数カテゴリーへ配分できない金額は月の未配分額として表示します。', 'muted'),
-    ...fields.map(([item, input]) => el('label', 'stack', `${item.large} ／ ${item.middle}の請求済み額（円）`, input)), error);
+  const reason = el('textarea', '');
+  reason.rows = 2;
+  reason.maxLength = 240;
+  const form = el('form', 'stack',
+    kind === 'manual' && el('label', 'stack', '月の請求済み合計（円）', total),
+    kind === 'manual' && p('月の合計とカテゴリー別金額を確認してください。カテゴリーの増額には既に支払った未配分額から先に配分します。', 'muted'),
+    ...fields.map(([item, input]) => el('label', 'stack', `${item.large} ／ ${item.middle}の請求済み額（円）`, input)),
+    el('label', 'stack', '返金・訂正理由', reason),
+    p('減額・負の金額・対象額を超える金額を入力する場合は、返金・訂正の理由が必要です。', 'muted'), error);
+  form.noValidate = true;
   const submit = el('button', 'primary', '修正内容を確認');
   submit.type = 'submit';
   form.append(submit);
@@ -608,29 +616,42 @@ function openPaidEditor(month, claim) {
     const amounts = fields.filter(([item, input]) => input.valueAsNumber !== item.baseline)
       .map(([item, input]) => [item.key, input.valueAsNumber]);
     const newTotal = total.valueAsNumber !== claim.baseline || !amounts.length ? total.valueAsNumber : undefined;
-    openBillingEvent(month, 'manual', { amounts, total: newTotal }, base);
+    openBillingEvent(month, kind, { amounts, total: newTotal, reason: reason.value.trim() || undefined }, base, { claim, error });
   };
   open('請求済み額を修正', p(monthLabel(month)), form);
 }
 
-function openBillingEvent(month, kind, input, base = saved) {
+function openBillingEvent(month, kind, input, base = saved, { claim, error } = {}) {
   try {
-    const event = makeMonthlyEvent(state, month, kind, new Date().toISOString(), input);
+    const event = makeMonthlyEvent(state, month, kind, new Date().toISOString(), { ...input, confirmReviewed: Boolean(claim?.needsReview) });
     const source = monthlyBackup();
     const description = kind === 'bill' ? `${monthLabel(month)}の請求額 ${yen(event.due)} を確定します。` :
       `${monthLabel(month)}の請求済み金額を ${yen(event.before)} から ${yen(event.after)} に修正します。`;
     const changes = event.rows.filter(item => item.before !== item.amount);
     const details = changes.length ? el('ul', '', ...changes.map(item => el('li', '',
       `${JSON.parse(item.key).join(' ／ ')}　${yen(item.before)} → ${yen(item.amount)}`))) : null;
+    const apply = button(kind === 'bill' ? '確定する' : '修正する', () => {
+      const confirmed = { ...event, at: new Date().toISOString() };
+      const next = { ...source, events: [...source.events, confirmed] };
+      return save(next, kind === 'bill' ? '請求を確定しました。' : '請求済み額を修正しました。', { base });
+    }, 'primary');
+    let acknowledgement;
+    if (event.reviewedKeys) {
+      const check = el('input', '');
+      check.type = 'checkbox';
+      apply.disabled = true;
+      check.onchange = () => { apply.disabled = !check.checked; };
+      acknowledgement = el('label', 'check', check, el('span', '', 'この月の実際の請求済み金額を確認しました'));
+    }
     open(kind === 'bill' ? '請求を確定' : '請求済み額の修正を確認', p(description), details,
       event.unallocated ? p(`カテゴリー未配分 ${yen(event.unallocated)}`) : null,
-      el('div', 'actions', button(kind === 'bill' ? '確定する' : '修正する',
-        () => {
-          const confirmed = { ...event, at: new Date().toISOString() };
-          const next = { ...source, events: [...source.events, confirmed] };
-          return save(next, kind === 'bill' ? '請求を確定しました。' : '請求済み額を修正しました。', { base });
-        }, 'primary')));
-  } catch (error) { notify(error.message); }
+      event.reason ? p(`返金・訂正理由　${event.reason}`) : null, acknowledgement,
+      el('div', 'actions', apply));
+  } catch (failure) {
+    if (error) error.textContent = failure.message;
+    else if (kind === 'full' && claim && failure.code === 'correction-reason') openPaidEditor(month, claim, 'full');
+    else notify(failure.message);
+  }
 }
 
 function download(data = backup, name = 'finance-backup') {
