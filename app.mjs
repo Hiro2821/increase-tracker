@@ -616,7 +616,7 @@ function openPaidEditor(month, claim) {
 function openBillingEvent(month, kind, input, base = saved) {
   try {
     const event = makeMonthlyEvent(state, month, kind, new Date().toISOString(), input);
-    const next = { ...monthlyBackup(), events: [...backup.events, event] };
+    const source = monthlyBackup();
     const description = kind === 'bill' ? `${monthLabel(month)}の請求額 ${yen(event.due)} を確定します。` :
       `${monthLabel(month)}の請求済み金額を ${yen(event.before)} から ${yen(event.after)} に修正します。`;
     const changes = event.rows.filter(item => item.before !== item.amount);
@@ -625,7 +625,11 @@ function openBillingEvent(month, kind, input, base = saved) {
     open(kind === 'bill' ? '請求を確定' : '請求済み額の修正を確認', p(description), details,
       event.unallocated ? p(`カテゴリー未配分 ${yen(event.unallocated)}`) : null,
       el('div', 'actions', button(kind === 'bill' ? '確定する' : '修正する',
-        () => save(next, kind === 'bill' ? '請求を確定しました。' : '請求済み額を修正しました。', { base }), 'primary')));
+        () => {
+          const confirmed = { ...event, at: new Date().toISOString() };
+          const next = { ...source, events: [...source.events, confirmed] };
+          return save(next, kind === 'bill' ? '請求を確定しました。' : '請求済み額を修正しました。', { base });
+        }, 'primary')));
   } catch (error) { notify(error.message); }
 }
 
