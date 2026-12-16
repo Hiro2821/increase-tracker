@@ -141,26 +141,30 @@ function renderHome({ months, assets, latest }) {
     select.append(option);
   }
   select.value = choices.includes(selectedMonth) ? selectedMonth : thisMonth;
-  select.onchange = () => {
-    selectedMonth = select.value;
-    render();
-    view.querySelector('.period').focus({ preventScroll: true });
-  };
-  const month = select.value;
-  const current = months.get(month);
+
   const last = assets[0];
-  const claim = monthlyClaims(state).get(month);
   const hero = el('section', 'card hero',
     el('div', '', el('h2', '', '純資産'), el('strong', 'amount', yen(last?.net)),
       row('総資産', yen(last?.gross)), row('負債', yen(last?.debt))),
     el('div', '', el('h2', '', '資産推移'), assetTrend(assets)));
-  const priorMonth = months.get(previousMonth(month));
-  const monthly = card(null, el('div', 'hd month-heading', el('h2', '', '月別収支・前月比'), select), p(`${statusLabel(current)} ／ ${comparisonLabel(current, priorMonth)}`, 'muted'), cashMetrics(current, priorMonth));
-  const due = card('親への未請求額', el('strong', 'amount', yen(claim?.needsReview ? null : claim?.due)),
-    claim?.needsReview && p('請求済み額の確認が必要です。', 'muted'),
-    claim?.due < 0 && p('返金・減額訂正', 'muted'), claim && claimGaps(claim),
-    el('div', 'actions', button('請求を確認', () => selectBillingMonth(month))));
+  const monthly = card(null, el('div', 'hd month-heading', el('h2', '', '月別収支・前月比'), select));
+  const comparison = el('div', 'stack');
+  monthly.append(comparison);
+  const due = card('親への未請求額');
   const updated = card('最終データ取得', el('strong', 'number', date(latest)), el('div', 'actions', button('取り込み履歴', () => go('history'))));
+  const updateMonth = () => {
+    const month = select.value;
+    const current = months.get(month);
+    const priorMonth = months.get(previousMonth(month));
+    const claim = monthlyClaims(state).get(month);
+    comparison.replaceChildren(p(`${statusLabel(current)} ／ ${comparisonLabel(current, priorMonth)}`, 'muted'), cashMetrics(current, priorMonth));
+    due.replaceChildren(el('h2', '', '親への未請求額'), el('strong', 'amount', yen(claim?.needsReview ? null : claim?.due)),
+      ...[claim?.needsReview && p('請求済み額の確認が必要です。', 'muted'),
+      claim?.due < 0 && p('返金・減額訂正', 'muted'), claim && claimGaps(claim),
+      el('div', 'actions', button('請求を確認', () => selectBillingMonth(month)))].filter(Boolean));
+  };
+  select.onchange = () => { selectedMonth = select.value; updateMonth(); };
+  updateMonth();
   view.append(homeActions(), hero, monthly, grid(due, updated));
 }
 function claimHistory(month) {
