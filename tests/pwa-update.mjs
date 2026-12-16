@@ -97,6 +97,7 @@ try {
   await dialog.getByLabel('返金・訂正理由').fill('架空の過払い記録');
   await dialog.getByRole('button', { name: '修正内容を確認' }).click();
   await dialog.getByRole('button', { name: '修正する', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
   await page.getByRole('status').getByText('請求済み額を修正しました。').waitFor();
   const migrated = await page.evaluate(key => localStorage.getItem(key), key);
   assert.equal(JSON.parse(migrated).version, 2);

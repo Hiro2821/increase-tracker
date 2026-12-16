@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { derive, exportImport, makeMonthlyEvent, monthlyClaims, pair, plan, preMonthlyBackup, restore, validate } from '../finance.mjs';
+import { derive, exportImport, importResetMonths, makeMonthlyEvent, monthlyClaims, pair, plan, preMonthlyBackup, restore, validate } from '../finance.mjs';
 import { sample } from './fictional.mjs';
 
 const nov = '2026-11';
@@ -220,4 +220,79 @@ test('a backup written before the stricter correction policy retains its origina
   backup = change(backup, nov, 'manual', { total: 600 });
   assert.equal(view(backup, nov).baseline, 600);
   assert.equal(view(backup, nov).corrections.length, 2);
+});
+
+test('explicit same-timestamp corrected import is idempotent and keeps paid totals', () => {
+  let backup = change(importData(empty(), source(nov, 1000)), nov, 'bill');
+  const corrected = source(nov, 1200);
+  const parsed = validate(corrected).payload;
+  assert.equal(plan(restore(backup), parsed, { monthly: true }).changed, false);
+  const options = { monthly: true, replaceSameTime: true };
+  const update = plan(restore(backup), parsed, options);
+  assert.equal(update.changed, true);
+  backup = append(backup, { type: 'import', validationVersion: 4, data: exportImport(update.record), savedAt: at });
+  assert.equal(view(backup, nov).baseline, 1000);
+  assert.equal(view(backup, nov).due, 200);
+  assert.equal(derive(restore(backup)).months.get(nov).expenses.total_jpy, 1200);
+  assert.equal(plan(restore(backup), parsed, options).changed, false);
+  assert.equal(derive(restore(backup)).assets.length, 1);
+});
+
+test('undo and restore import snapshots preserve later bills, manual corrections and settings', () => {
+  let backup = importData(empty(), source(nov, 1000));
+  backup = importData(backup, source(nov, 1200, '02'));
+  backup = change(backup, nov, 'bill');
+  backup = change(backup, nov, 'manual', { total: 1100, reason: '架空の訂正' });
+  backup = append(backup, { type: 'categories', keys: null });
+  const original = restore(backup);
+  const action = (target, side) => ({ type: 'importRestore', target, side, savedAt: at });
+  backup = append(backup, action(1, 'before'));
+  assert.equal(view(backup, nov).total, 1000);
+  assert.equal(view(backup, nov).baseline, 1100);
+  assert.equal(view(backup, nov).due, -100);
+  assert.deepEqual(restore(backup).monthlyEvents, original.monthlyEvents);
+  assert.deepEqual(restore(backup).claimKeys, original.claimKeys);
+  assert.equal(restore(backup).importHistory.length, 3);
+  backup = append(backup, action(1, 'after'));
+  assert.equal(view(backup, nov).total, 1200);
+  assert.equal(view(backup, nov).baseline, 1100);
+  assert.equal(view(backup, nov).due, 100);
+  assert.throws(() => restore(append(backup, action(1, 'after'))), /変更はありません/);
+  assert.throws(() => restore(append(backup, action(99, 'before'))), /復元履歴が無効/);
+  backup = append(backup, action(0, 'before'));
+  assert.equal(derive(restore(backup)).months.size, 0);
+  assert.equal(view(backup, nov).baseline, 1100);
+  assert.equal(view(backup, nov).due, null);
+  backup = importData(backup, source(nov, 1000));
+  assert.equal(view(backup, nov).due, -100);
+});
+
+test('same-date correction cannot overwrite known cashflow with missing data', () => {
+  const backup = importData(empty(), source(nov, 1000));
+  const revised = source(nov, 1000);
+  revised.months[0].income = null;
+  revised.months[0].balance_jpy = null;
+  const update = plan(restore(backup), validate(revised).payload, { monthly: true, replaceSameTime: true });
+  assert.equal(update.record.months.length, 0);
+  assert.equal(update.record.retained.length, 1);
+  const next = append(backup, { type: 'import', validationVersion: 4, data: exportImport(update.record), savedAt: at });
+  assert.equal(derive(restore(next)).months.get(nov).income.total_jpy, 10000);
+});
+
+test('import reset matches only accepted JSON months and preserves old claim history', () => {
+  let backup = importData(empty(), source(nov, 1000));
+  backup = change(backup, nov, 'bill');
+  backup = importData(backup, source(nov, 1400, '02'));
+  backup = importData(backup, source(dec, 600, '02'));
+  assert.deepEqual(importResetMonths(restore(backup), validate(source(nov, 1000)).payload), []);
+  assert.deepEqual(importResetMonths(restore(backup), validate(source(nov, 1500, '02')).payload), []);
+  const matches = importResetMonths(restore(backup), validate(source(nov, 1400, '02')).payload);
+  assert.deepEqual(matches, [nov]);
+  backup = change(backup, nov, 'full', { reason: '取り込み時リセット' });
+  assert.equal(view(backup, nov).due, 0);
+  assert.equal(view(backup, nov).baseline, 1400);
+  assert.equal(view(backup, nov).history[0].due, 1000);
+  assert.equal(view(backup, dec).due, 600);
+  assert.equal(view(backup, nov).corrections.length, 1);
+  assert.equal(view(backup, nov).corrections[0].reason, '取り込み時リセット');
 });
