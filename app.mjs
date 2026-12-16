@@ -275,7 +275,7 @@ function renderHistory({ assets, months }) {
     const action = button('この時点に復元', () => openImportRestore(item, 'after'));
     action.disabled = active;
     return el('div', 'stack',
-      row(date(record?.at ?? item.savedAt), active ? '現在の状態' : record ? '取り込み' : '復元',
+      row(date(record?.at ?? item.savedAt), active ? '反映済み（現在）' : record ? '取り込み' : '復元',
         record ? `${record.months.length}か月・資産${record.assets ? 1 : 0}件 ／ 保存 ${date(item.savedAt)}` : `操作日時 ${date(item.savedAt)}`),
       el('div', 'actions', action));
   });

@@ -143,6 +143,8 @@ dialog header { display: flex; align-items: center; justify-content: space-betwe
 dialog header h2 { min-inline-size: 0; font-size: 20px; }
 .close { flex: none; font-size: 22px; min-width: 44px; padding: 0; }
 #dialog-content, #dialog-content .stack, dialog .actions > button { min-inline-size: 0; max-inline-size: 100%; }
+#dialog-content select { inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; }
+#dialog-content button { overflow-wrap: anywhere; }
 textarea { display: block; inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; resize: vertical; min-height: 125px; font-family: ui-monospace, monospace; font-size: 16px; overflow-wrap: anywhere; }
 .file-picker {
   position: relative;
