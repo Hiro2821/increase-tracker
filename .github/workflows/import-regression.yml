@@ -1,0 +1,33 @@
+name: Import recovery regression
+on:
+  push:
+    branches: ['chatgpt/import-recovery']
+  pull_request:
+    paths: ['*.mjs', '*.js', '*.css', '*.html', 'tests/**', '.github/workflows/import-regression.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/*.test.mjs
+      - run: npm install --no-save --no-package-lock playwright
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Browser regression
+        run: |
+          mkdir -p /tmp/finance-test
+          ln -s "$GITHUB_WORKSPACE" /tmp/finance-test/increase-tracker
+          python3 -m http.server 3000 --directory /tmp/finance-test >/tmp/finance-server.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://localhost:3000/increase-tracker/ >/dev/null && break; sleep 1; done
+          node tests/browser.mjs
+          node tests/concurrent-save.mjs
+          node tests/dialog-browser.mjs
+          node tests/muse-browser.mjs
+          node tests/pwa-update.mjs
+          node tests/import-recovery-browser.mjs
+          BROWSER_ENGINE=webkit node tests/import-recovery-browser.mjs

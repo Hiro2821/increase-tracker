@@ -337,9 +337,13 @@ export function derive(state) {
     for (const entry of record.months) months.set(entry.month, { ...entry, at: record.at });
     for (const entry of [...record.months, ...(record.retained ?? [])]) {
       const last = attempts.get(entry.month);
-      if (!last || record.at > last.at) attempts.set(entry.month, { ...entry, at: record.at });
+      if (!last || record.at >= last.at) attempts.set(entry.month, { ...entry, at: record.at });
     }
-    if (record.assets) assets.push({ ...record.assets, at: record.at });
+    if (record.assets) {
+      const prior = assets.findIndex(entry => entry.at === record.at);
+      if (prior >= 0) assets.splice(prior, 1);
+      assets.push({ ...record.assets, at: record.at });
+    }
   }
   return { months, attempts, assets: assets.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || b.at.localeCompare(a.at)), latest: state.imports.reduce((at, entry) => entry.at > at ? entry.at : at, '') };
 }
@@ -365,7 +369,7 @@ function losesKnownCashflow(before, after) {
   });
 }
 
-export function plan(state, payload, { monthly = false } = {}) {
+export function plan(state, payload, { monthly = false, replaceSameTime = false } = {}) {
   const current = derive(state);
   const months = [];
   const notes = [];
@@ -374,13 +378,14 @@ export function plan(state, payload, { monthly = false } = {}) {
     const existing = current.months.get(entry.month);
     const equal = existing && same({ ...existing, at: undefined }, entry);
     const latest = current.attempts.get(entry.month);
-    if (monthly && latest && latest.at >= payload.at) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
-    else if (equal && existing.at >= payload.at) notes.push(`${entry.month}　同一データ`);
-    else if (existing && existing.at >= payload.at) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
+    const correction = replaceSameTime && latest?.at === payload.at && !same({ ...latest, at: undefined }, entry);
+    if (monthly && latest && latest.at >= payload.at && !correction) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
+    else if (equal && existing.at >= payload.at && !correction) notes.push(`${entry.month}　同一データ`);
+    else if (existing && existing.at >= payload.at && !correction) notes.push(`${entry.month}　同日時または古い取得日時のため保持`);
     else if (existing && ((monthly && losesKnownCashflow(existing, entry)) ||
         (!entry.income && !entry.expenses && entry.balance === null) ||
         (existing.complete && (!entry.complete || (existing.status === 'final' && entry.status !== 'final'))))) {
-      if (payload.at > current.attempts.get(entry.month).at) {
+      if (payload.at > current.attempts.get(entry.month).at || correction) {
         retained.push(entry);
         notes.push(`${entry.month}　既存の集計を保持し、今回の取得結果を記録`);
       } else notes.push(`${entry.month}　記録済みまたは古い取得結果のため既存の集計を保持`);
@@ -389,7 +394,16 @@ export function plan(state, payload, { monthly = false } = {}) {
       notes.push(`${entry.month}　${equal ? '取得日時を更新' : existing ? '更新' : '追加'}　収入 ${yen(entry.income?.total_jpy)} ／ 支出 ${yen(entry.expenses?.total_jpy)}`);
     }
   }
-  const assets = payload.assets && !current.assets.some(entry => entry.at === payload.at) ? payload.assets : null;
+  const sameAsset = current.assets.find(entry => entry.at === payload.at);
+  const losesAssetData = sameAsset && payload.assets && (
+    ['date', 'gross', 'debt', 'net', 'categories', 'accounts', 'holdings', 'liabilities'].some(key =>
+      sameAsset[key] != null && payload.assets[key] == null) ||
+    ['categories', 'accounts', 'holdings', 'liabilities'].some(key =>
+      sameAsset[key]?.some(old => old.amount != null && payload.assets[key]?.some(row =>
+        row.label === old.label && row.category === old.category && row.amount == null)))
+  );
+  const assets = payload.assets && (!sameAsset || (replaceSameTime && !losesAssetData &&
+    !same({ ...sameAsset, at: undefined }, payload.assets))) ? payload.assets : null;
   if (payload.assets) notes.push(assets ? `資産スナップショットを追加　基準日 ${assets.date ?? '未取得'} ／ 純資産 ${yen(assets.net)}` : '同一取得日時の資産スナップショットを保持');
   return { record: { ...payload, months, assets, ...(retained.length ? { retained } : {}) },
     notes, changed: months.length > 0 || retained.length > 0 || assets !== null };
@@ -564,7 +578,7 @@ export function monthlyClaims(state, { legacyPolicy = false } = {}) {
   }
   const evaluate = claimEvaluator(state, true);
   return new Map([...ledger].map(([month, item]) => {
-    const observations = item.observations.sort((a, b) => b.at.localeCompare(a.at));
+    const observations = item.observations.reverse().sort((a, b) => b.at.localeCompare(a.at));
     const latest = observations[0];
     const usable = entry => entry.expenses?.categories && !evaluate(entry, item.paid).missing.size;
     const stored = storedMonths.get(month);
@@ -657,8 +671,21 @@ function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, con
   return event;
 }
 
+// Reset only months for which the incoming JSON is actually the accepted data.
+export function importResetMonths(state, payload) {
+  const { months, attempts } = derive(state);
+  const claims = monthlyClaims(state);
+  return payload.months.filter(entry => {
+    const current = months.get(entry.month);
+    const claim = claims.get(entry.month);
+    return current?.at === payload.at && attempts.get(entry.month)?.at === payload.at &&
+      same({ ...current, at: undefined }, entry) &&
+      claim?.acceptedAt === payload.at && claim.hasData && !claim.gaps.length;
+  }).map(entry => entry.month);
+}
+
 export function preMonthlyBackup(backup) {
-  const boundary = backup.events.findIndex(event => event.validationVersion === 3 || event.type === 'monthlyClaim');
+  const boundary = backup.events.findIndex(event => [3, 4].includes(event.validationVersion) || event.type === 'monthlyClaim' || event.type === 'importRestore');
   const events = boundary < 0 ? backup.events : backup.events.slice(0, boundary);
   return events.some(event => event.type === 'import' || event.type === 'claim') ?
     { version: 1, theme: backup.preMonthlyTheme ?? backup.theme, events } : null;
@@ -675,20 +702,39 @@ export function restore(backup) {
       catch { return true; }
     }) || new Set(keys).size !== keys.length) throw new Error('請求カテゴリー設定が無効です。');
   }
+  const importHistory = [];
+  const recordSnapshot = (index, event, before, after) => {
+    importHistory.push({ index, type: event.type, savedAt: event.savedAt, before, after,
+      record: event.type === 'import' ? after.at(-1) : null });
+  };
   const state = backup.events.reduce((state, event, index) => {
     if (!object(event)) throw new Error(`イベント ${index + 1} の形式が無効です。`);
     if (event.type === 'import') {
       const parsed = validate(event.data, { legacyAssetCategories: event.validationVersion === undefined });
       if (parsed.errors.length) throw new Error(parsed.errors.join('\n'));
-      const update = plan(state, parsed.payload, { monthly: event.validationVersion === 3 });
+      const monthly = [3, 4].includes(event.validationVersion);
+      const update = plan(state, parsed.payload, { monthly, replaceSameTime: event.validationVersion === 4 });
       if (!update.changed) throw new Error('バックアップに重複した取り込みがあります。');
       if (!timeOK(event.savedAt)) throw new Error('取り込みの保存日時が無効です。');
-      return { ...state, imports: [...state.imports, { ...update.record, monthly: event.validationVersion === 3, savedAt: event.savedAt }] };
+      const imports = [...state.imports, { ...update.record, monthly, savedAt: event.savedAt }];
+      recordSnapshot(index, event, state.imports, imports);
+      return { ...state, imports };
+    }
+    if (event.type === 'importRestore') {
+      const target = importHistory.find(item => item.index === event.target);
+      if (!target || !['before', 'after'].includes(event.side) || !timeOK(event.savedAt) ||
+          Object.keys(event).some(key => !['type', 'target', 'side', 'savedAt'].includes(key))) {
+        throw new Error('取り込み復元履歴が無効です。');
+      }
+      const imports = target[event.side];
+      if (same(imports, state.imports)) throw new Error('復元する変更はありません。');
+      recordSnapshot(index, event, state.imports, imports);
+      return { ...state, imports };
     }
     if (event.type === 'claim' && ['baseline', 'bill'].includes(event.kind) && timeOK(event.at) &&
         [undefined, 2].includes(event.calculation)) {
       // Version-one backups have no calculation marker. Replay them with their original rules.
-      if (state.monthlyEvents?.length || state.imports.some(record => record.monthly)) throw new Error('旧形式の請求履歴の順序が無効です。');
+      if (state.monthlyEvents?.length || importHistory.some(item => item.record?.monthly || item.type === 'importRestore')) throw new Error('旧形式の請求履歴の順序が無効です。');
       const next = appendClaim(state, event.kind, event.at, event.calculation ?? 1);
       const claim = next.claims.at(-1);
       const nets = [...groupMonths(claim.rows).values()].map(rows => sum(rows.map(row => {
@@ -721,5 +767,5 @@ export function restore(backup) {
     }
     throw new Error(`イベント ${index + 1} の種類または内容が無効です。`);
   }, fresh());
-  return { ...state, theme: backup.theme };
+  return { ...state, importHistory, theme: backup.theme };
 }
