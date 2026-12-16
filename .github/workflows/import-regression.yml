@@ -24,10 +24,11 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" /tmp/finance-test/increase-tracker
           python3 -m http.server 3000 --directory /tmp/finance-test >/tmp/finance-server.log 2>&1 &
           for i in $(seq 1 20); do curl -fsS http://localhost:3000/increase-tracker/ >/dev/null && break; sleep 1; done
-          node tests/browser.mjs
-          node tests/concurrent-save.mjs
-          node tests/dialog-browser.mjs
-          node tests/muse-browser.mjs
-          node tests/pwa-update.mjs
-          node tests/import-recovery-browser.mjs
-          BROWSER_ENGINE=webkit node tests/import-recovery-browser.mjs
+          failures=0
+          for script in browser concurrent-save dialog-browser muse-browser pwa-update import-recovery-browser; do
+            echo "::group::${script}"
+            node "tests/${script}.mjs" || failures=1
+            echo "::endgroup::"
+          done
+          BROWSER_ENGINE=webkit node tests/import-recovery-browser.mjs || failures=1
+          exit "$failures" 
