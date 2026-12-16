@@ -122,7 +122,21 @@ try {
     await nav('ホーム').click();
     await page.getByLabel('表示する年月').selectOption('2027-01');
     await page.locator('.metric').filter({ has: page.getByRole('heading', { name: '支出', exact: true }) }).getByText(yen(8000000000000)).waitFor();
-    await nav('請求').click();
+    try { await nav('請求').click(); }
+    catch (error) {
+      console.log('navigation diagnostic', await nav('請求').evaluate(node => {
+        const r = node.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const v = window.visualViewport;
+        return { rect: r.toJSON(), bar: node.closest('aside').getBoundingClientRect().toJSON(),
+          width: innerWidth, height: innerHeight, scrollY, scrollWidth: document.documentElement.scrollWidth,
+          vv: { x: v.offsetLeft, y: v.offsetTop, width: v.width, height: v.height, scale: v.scale },
+          elements: document.elementsFromPoint(x, y).map(e => [e.tagName, e.className, getComputedStyle(e).zIndex]),
+          main: getComputedStyle(document.querySelector('main')).zIndex,
+          barStyle: getComputedStyle(node.closest('aside')).zIndex };
+      }));
+      throw error;
+    }
     await page.getByLabel('請求の対象年月').fill('2027-01');
     await page.locator('summary').filter({ hasText: longName }).click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Long claim category overflows');
