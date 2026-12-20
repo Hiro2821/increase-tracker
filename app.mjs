@@ -1,4 +1,4 @@
-import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore } from './finance.mjs';
+import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore, deleteLatestImport } from './finance.mjs';
 import { musePromptForMonth } from './muse.mjs';
 
 const KEY = 'finance_dashboard_v1';
@@ -353,9 +353,35 @@ function openImportRestore(item, side) {
     `月別収支 ${current.months.size}件 → ${desired.months.size}件、資産履歴 ${current.assets.length}件 → ${desired.assets.length}件。選んだ時点の収支・資産データ全体に戻します。それ以降の取り込みも履歴に残り、復元できます。請求確定額・請求済み額の修正・設定は現在のまま保持します。`,
     () => save(next, '取り込みデータを復元しました。請求履歴は保持されています。', { base }), '復元する');
 }
+function openImportDelete(item) {
+  const base = saved;
+  let result;
+  try { result = deleteLatestImport(backup, item.index); }
+  catch (error) {
+    open('削除できません', p(error.message), el('div', 'actions', button('閉じる', () => dialog.close())));
+    return;
+  }
+  const current = derive(state);
+  const desired = derive(result.prepared);
+  const beforeClaims = monthlyClaims(state);
+  const afterClaims = monthlyClaims(result.prepared);
+  const resetMonths = [...new Set(result.resets.map(event => event.month))];
+  const changes = resetMonths.map(month => `${monthLabel(month)}の請求済み額：${yen(beforeClaims.get(month)?.baseline)} → ${yen(afterClaims.get(month)?.baseline ?? 0)}`);
+  open('最新データを削除しますか？',
+    row('取得日時', date(item.record.at)),
+    p('この取り込みの収支・資産データを履歴から完全に削除し、取り込み前の状態に戻します。削除後は履歴から復元できません。'),
+    p(`月別収支 ${current.months.size}件 → ${desired.months.size}件 ／ 資産履歴 ${current.assets.length}件 → ${desired.assets.length}件`, 'muted'),
+    result.restores > 0 && p('このデータに対する取り消し・復元の操作履歴も削除します。', 'muted'),
+    changes.length > 0 && el('div', 'stack', p('取り込みと同時に設定した請求額リセットも取り消します。'), el('ul', '', ...changes.map(text => el('li', '', text)))),
+    p('それ以前のデータ、確定済み請求、その他の請求済み額の修正と設定は保持します。', 'muted'),
+    el('div', 'actions', button('キャンセル', () => dialog.close()),
+      button('削除する', () => save(result.next, '最新の取り込みデータを削除しました。', { base }), 'delete-confirm')));
+}
+
 function renderHistory({ assets, months }) {
   const history = state.importHistory ?? [];
   const latest = history.at(-1);
+  const latestImport = history.findLast(item => item.type === 'import');
   const items = [...history].reverse().map(item => {
     const active = item.after === state.imports;
     const record = item.record;
@@ -364,7 +390,8 @@ function renderHistory({ assets, months }) {
     return el('div', 'history-entry',
       row(date(record?.at ?? item.savedAt), active ? '反映済み（現在）' : record ? '取り込み' : '復元',
         record ? `${record.months.length}か月・資産${record.assets ? 1 : 0}件 ／ 保存 ${date(item.savedAt)}` : `操作日時 ${date(item.savedAt)}`),
-      action);
+      action,
+      item === latestImport && button('このデータを削除', () => openImportDelete(item), 'delete-import'));
   });
   const imports = card('取り込み履歴', latest && button('直前の取り込み・復元を取り消す', () => openImportRestore(latest, 'before'), 'undo-action'),
     ...(items.length ? items : [empty('取り込み履歴はありません。')]));
@@ -442,7 +469,7 @@ function renderSettings({ attempts }) {
       preMonthlyBackup(backup) && settingAction('移行前のJSONを保存', () => download(preMonthlyBackup(backup), 'finance-before-monthly'), 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'),
       settingAction('JSON復元', openRestore, 'M12 15V3m-5 5 5-5 5 5M4 16v5h16v-5')),
     p(`この端末のデータ量：${new Intl.NumberFormat('ja-JP').format(new Blob([saved ?? '']).size)} バイト`, 'muted'));
-  const info = card('アプリ情報', p('資産台帳 2.0 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
+  const info = card('アプリ情報', p('資産台帳 2.1 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
     el('div', 'setting-list', settingAction('Muse用プロンプト', openPrompt, 'M8 8h12v13H8z M16 5V3H4v14h1')));
   const reset = card('データの消去', p('この端末の収支・資産・請求履歴・設定を消去します。', 'muted'),
     el('div', 'setting-list', settingAction('データ初期化', openReset, 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7', 'danger')));

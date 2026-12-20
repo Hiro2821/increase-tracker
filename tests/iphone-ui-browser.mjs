@@ -103,7 +103,7 @@ try {
       assert.equal(await page.getByLabel('表示する年月').inputValue(), nov);
       await nav('設定').tap();
       for (const label of ['JSONバックアップ','JSON復元','Muse用プロンプト','データ初期化']) assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 1);
-      await page.getByText('資産台帳 2.0', { exact: false }).waitFor();
+      await page.getByText('資産台帳 2.1', { exact: false }).waitFor();
       await fit(); await shot('settings');
       assert.equal(await page.evaluate(key => localStorage.getItem(key), key), serialized);
       assert.deepEqual(errors, []);

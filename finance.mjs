@@ -785,3 +785,52 @@ export function restore(backup) {
   }, fresh());
   return { ...state, importHistory, theme: backup.theme };
 }
+
+// Remove the newest saved import, not merely its active snapshot. Preserve every
+// independent billing/category event and validate the resulting full replay.
+export function deleteLatestImport(backup, index) {
+  const original = restore(backup);
+  const latest = original.importHistory.findLast(item => item.type === 'import');
+  if (!latest || latest.index !== index) throw new Error('削除できるのは最新の取り込みデータのみです。');
+  const event = backup.events[index];
+  const removed = new Set([index]);
+  const resets = [];
+  // Only the automatic reset events saved in this very import transaction.
+  for (let i = index + 1; i < backup.events.length; i++) {
+    const item = backup.events[i];
+    if (item.type !== 'monthlyClaim' || item.kind !== 'full' ||
+        item.at !== event.savedAt || item.reason !== '取り込み時に利用者が請求額リセットを選択') break;
+    resets.push(item);
+    removed.add(i);
+  }
+  // An undo/redo of this import alone can also be removed: otherwise the
+  // restoration could reference or resurrect the deleted snapshot. Do not
+  // remove unrelated restores of older data.
+  let restores = 0;
+  for (const item of original.importHistory.filter(item => item.index > index)) {
+    const target = backup.events[item.index].target;
+    if (item.type !== 'importRestore' || !removed.has(target) ||
+        ![latest.before, latest.after].some(snapshot => same(item.before, snapshot)) ||
+        ![latest.before, latest.after].some(snapshot => same(item.after, snapshot))) {
+      throw new Error('この取り込みの後に別の時点への復元があるため、安全に削除できません。');
+    }
+    removed.add(item.index);
+    restores++;
+  }
+  const next = { ...backup, events: backup.events.filter((_, i) => !removed.has(i)) };
+  let prepared;
+  try {
+    prepared = restore(next);
+    monthlyClaims(prepared);
+  } catch {
+    throw new Error('このデータに基づく請求確定・修正があるため、安全に削除できません。既存の記録は保持されます。');
+  }
+  const keptMonthly = backup.events.filter((item, i) => item.type === 'monthlyClaim' && !removed.has(i));
+  if (!same(prepared.claims, original.claims) ||
+      !same(prepared.monthlyEvents ?? [], keptMonthly) ||
+      !same(prepared.legacyReviewMonths ?? [], original.legacyReviewMonths ?? []) ||
+      !same(prepared.claimKeys, original.claimKeys) || !same(prepared.imports, latest.before)) {
+    throw new Error('このデータに基づく請求確定・修正があるため、安全に削除できません。既存の記録は保持されます。');
+  }
+  return { next, prepared, resets, restores };
+}
