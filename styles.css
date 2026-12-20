@@ -245,6 +245,8 @@ nav button[aria-current="page"]:focus-visible { outline-offset: -3px; outline-co
 .history-entry + .history-entry { border-top: 1px solid var(--line); }
 .history-entry .row { border: 0; padding-top: 7px; padding-bottom: 6px; }
 .history-entry > .restore-action { width: 100%; min-height: 44px; background: var(--surface-soft); border: 0; font-size: 13px; }
+.history-entry > .delete-import { width: 100%; min-height: 48px; margin-top: 7px; color: var(--negative); background: var(--surface); font-size: 13px; }
+.delete-confirm { background: var(--negative); color: var(--background); border-color: transparent; font-weight: 720; }
 .undo-action { width: 100%; margin-bottom: 10px; background: var(--surface-soft); border: 0; font-size: 13px; }
 .setting-select { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: center; font-size: 14px; font-weight: 650; }
 .setting-select select { width: 100%; min-width: 0; }

@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { sample } from './fictional.mjs';
+import { monthlyClaims, restore, derive } from '../finance.mjs';
+const require = createRequire(import.meta.url);
+const { chromium, webkit, devices } = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
+const engine = process.env.BROWSER_ENGINE === 'webkit' ? webkit : chromium;
+const browser = await engine.launch(engine === chromium ? { executablePath: process.env.CHROMIUM_PATH, args: ['--no-sandbox'] } : {});
+const url = process.env.TEST_URL ?? 'http://localhost:3000/increase-tracker/';
+const key = 'finance_dashboard_v1';
+try {
+  for (const width of [320, 402, 440]) {
+    const context = await browser.newContext({ ...devices['iPhone 13'], viewport: { width, height: 874 },
+      colorScheme: width === 402 ? 'dark' : 'light' });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(url);
+    const dialog = page.getByRole('dialog');
+    const nav = name => page.getByRole('navigation').getByRole('button', { name, exact: true });
+    const raw = () => page.evaluate(key => localStorage.getItem(key), key);
+    const read = async () => restore(JSON.parse(await raw()));
+    const claim = async () => monthlyClaims(await read()).get('2026-11');
+    const history = async () => {
+      await nav('履歴').tap();
+      await page.getByRole('group', {name:'履歴の絞り込み'}).getByRole('button', {name:'取込', exact:true}).tap();
+    };
+    const importData = async (data, reset = 'keep') => {
+      await page.getByRole('button', {name:'データ取り込み', exact:true}).tap();
+      await dialog.getByLabel('JSONを貼り付け').fill(JSON.stringify(data));
+      await dialog.getByRole('button', {name:'プレビュー'}).tap();
+      await dialog.getByLabel('親への請求額の取り扱い').selectOption(reset);
+      await dialog.getByRole('button', {name:'取り込む', exact:true}).tap();
+      await dialog.waitFor({state:'hidden'});
+    };
+    await history();
+    await importData(sample());
+    const first = await raw();
+    await importData(sample({claim:1500, at:'2026-12-02T01:00:00Z'}), 'due');
+    assert.equal((await claim()).baseline, 1500);
+    const current = await raw();
+    const deleteButton = page.getByRole('button', {name:'このデータを削除', exact:true});
+    assert.equal(await deleteButton.count(), 1);
+    assert.ok((await deleteButton.boundingBox()).height >= 44);
+    await deleteButton.tap();
+    await dialog.getByText('取り込みと同時に設定した請求額リセットも取り消します。').waitFor();
+    assert.ok(await dialog.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+    await dialog.getByRole('button', {name:'キャンセル'}).tap();
+    assert.equal(await raw(), current);
+    await deleteButton.tap();
+    await dialog.getByRole('button', {name:'削除する',exact:true}).tap();
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(await raw(), first);
+    assert.equal((await claim()).total, 1000);
+    assert.equal((await claim()).baseline, 0);
+    assert.equal(derive(await read()).assets.length, 1);
+    await page.reload();
+    await history();
+    assert.equal(await deleteButton.count(), 1);
+    await importData(sample({claim:1500, at:'2026-12-02T01:00:00Z'}));
+    await deleteButton.tap();
+    await dialog.getByRole('button', {name:'削除する',exact:true}).tap();
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(await raw(), first);
+    await nav('請求').tap();
+    await page.getByLabel('請求の対象年月').fill('2026-11');
+    await page.getByRole('button',{name:'請求を確定', exact:true}).tap();
+    await dialog.getByRole('button',{name:'確定する', exact:true}).tap();
+    await dialog.waitFor({state:'hidden'});
+    const billed = await raw();
+    await history();
+    await deleteButton.tap();
+    await dialog.getByText('削除できません', {exact:true}).waitFor();
+    assert.equal(await dialog.getByRole('button',{name:'削除する',exact:true}).count(), 0);
+    assert.equal(await raw(), billed);
+    assert.deepEqual(errors, []);
+    await context.close();
+    console.log(engine.name() + ' ' + width + ': deletion, cancel, reload, reimport, automatic reset and confirmed-bill protection OK');
+  }
+} finally { await browser.close(); }
