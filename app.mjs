@@ -156,9 +156,9 @@ function recentBillCard(title, bill, { global = false } = {}) {
     el('strong', 'amount recent-amount', bill.amount == null ? '月別金額不明' : yen(bill.amount)),
     el('div', 'recent-meta',
       p('確定日時', 'muted'), el('time', 'number', date(bill.at)),
-      p('対象月', 'muted'), p(bill.months.length ? bill.months.map(monthLabel).join('・') : '不明', 'number')),
-    bill.amount == null && p('旧形式の複数月一括請求のため、この月の確定額は特定できません。', 'muted'),
-    global && bill.months.length > 1 && p('複数月の合計額', 'muted'));
+      p('対象月', 'muted'), p(bill.months.length ? bill.months.map(monthLabel).join('・') : '不明', 'number')));
+  if (bill.amount == null) section.append(p('旧形式の複数月一括請求のため、この月の確定額は特定できません。', 'muted'));
+  if (global && bill.months.length > 1) section.append(p('複数月の合計額', 'muted'));
   section.querySelector('time').dateTime = bill.at;
   return section;
 }
@@ -385,7 +385,7 @@ function updateTheme() {
 function render() {
   const [label] = pages[page];
   $('page-title').textContent = page === 'home' ? '資産ダッシュボード' : label;
-  $('page-context').textContent = page === 'home' ? monthLabel(localMonth()) : '資産台帳';
+  $('page-context').textContent = '資産台帳';
   $('import-button').hidden = page === 'home';
   document.title = `${label} | 資産台帳`;
   for (const node of nav.children) {
