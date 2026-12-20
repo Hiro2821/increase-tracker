@@ -1,4 +1,4 @@
-/* Asset Ledger 2.2 — a single-column, touch-first interface. */
+/* Asset Ledger 2.3 — a single-column, touch-first interface. */
 :root {
   color-scheme: light;
   --background: #f3f3f2;
@@ -349,3 +349,14 @@ textarea { display: block; inline-size: 100%; min-inline-size: 0; max-inline-siz
   :is(.claim-action, .claim-copy, .home-actions button):active:not(:disabled) { transform: scale(.98); }
   nav button { transition: none; }
 }
+
+.partial-picker { display: grid; gap: 0; min-width: 0; }
+.partial-picker > button { justify-self: end; min-height: 44px; }
+.partial-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(0, auto); gap: 10px; align-items: center; min-height: 60px; padding: 10px 8px; border-top: 1px solid var(--line); cursor: pointer; }
+.partial-row input { width: 21px; height: 21px; margin: 0; accent-color: var(--ink); }
+.partial-row:has(input:checked) { background: var(--surface-soft); border-radius: 10px; }
+.partial-label { min-width: 0; overflow-wrap: anywhere; }
+.partial-label small { display: block; }
+.partial-total { border-radius: 16px; padding: 13px; background: var(--surface-soft); }
+.partial-total > .amount { margin: 3px 0; font-size: 30px; }
+.partial-total > .row { margin-top: 8px; }

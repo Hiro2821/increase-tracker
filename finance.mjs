@@ -626,7 +626,7 @@ export function makeMonthlyEvent(state, month, kind, at, input) {
   return buildMonthlyEvent(state, month, kind, at, input);
 }
 
-function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, confirmReviewed } = {}, legacyPolicy = false) {
+function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, confirmReviewed, selectedKeys } = {}, legacyPolicy = false) {
   const info = monthlyClaims(state, { legacyPolicy }).get(month);
   if (!monthOK(month) || !info || !timeOK(at)) throw new Error('対象年月のデータがありません。');
   if (kind === 'bill' && (!info.hasData || info.gaps.length || info.needsReview || info.held || info.due <= 0)) {
@@ -635,9 +635,19 @@ function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, con
   if (kind === 'full' && (!info.hasData || info.gaps.length)) throw new Error('最新の請求対象額を確認してください。');
   if (!['bill', 'full', 'manual'].includes(kind)) throw new Error('請求操作が無効です。');
   if (total !== undefined && !Number.isSafeInteger(total)) throw new Error('整数の円額を入力してください。');
+  const partial = selectedKeys !== undefined;
+  if (partial) {
+    if (legacyPolicy || kind !== 'bill' || !Array.isArray(selectedKeys) || !selectedKeys.length ||
+        selectedKeys.some(key => typeof key !== 'string') || new Set(selectedKeys).size !== selectedKeys.length) {
+      throw new Error('請求する項目を選択してください。');
+    }
+    if (info.unallocated !== 0) throw new Error('未配分の請求済み額があるため、先にカテゴリー別の金額を確認してください。');
+    const allowed = new Set(partialBillRows(info).map(row => row.key));
+    if (selectedKeys.some(key => !allowed.has(key))) throw new Error('未請求の項目だけを選択してください。');
+  }
   const rows = [];
   const available = new Map(info.rows.map(row => [row.key, row.amount]));
-  const input = kind === 'manual' ? (amounts ?? []) : [...available];
+  const input = kind === 'manual' ? (amounts ?? []) : partial ? [...available].filter(([key]) => selectedKeys.includes(key)) : [...available];
   for (const [key, amount] of input) {
     if ((!available.has(key) && !info.paid.has(key)) || !Number.isSafeInteger(amount) ||
         rows.some(row => row.key === key)) throw new Error('カテゴリーと整数の円額を確認してください。');
@@ -645,7 +655,7 @@ function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, con
   }
   const before = info.baseline;
   const allocated = sum([before, -info.unallocated, ...rows.flatMap(row => [row.amount, -row.before])]);
-  let after = kind === 'manual' ? (total ?? sum([allocated, info.unallocated])) : info.total;
+  let after = partial ? allocated : kind === 'manual' ? (total ?? sum([allocated, info.unallocated])) : info.total;
   if (!Number.isSafeInteger(after)) throw new Error('整数の円額を入力してください。');
   let unallocated = sum([after, -allocated]);
   // With a single category the monthly total has an unambiguous allocation.
@@ -661,7 +671,12 @@ function buildMonthlyEvent(state, month, kind, at, { amounts, total, reason, con
     after = sum([allocated, unallocated]);
   }
   const event = { type: 'monthlyClaim', month, kind, at, before, after, rows, unallocated,
-    ...(kind === 'bill' ? { due: info.due } : {}) };
+    ...(kind === 'bill' ? { due: partial ? sum([after, -before]) : info.due } : {}) };
+  if (partial) {
+    // Only the selected category deltas are acknowledged. Other baselines are untouched.
+    if (event.due <= 0) throw new Error('確定できる未請求額がありません。');
+    return { ...event, policy: 3, selectedKeys: rows.map(row => row.key) };
+  }
   if (legacyPolicy) return event;
   event.policy = 2;
   if (kind === 'bill') return event;
@@ -765,13 +780,15 @@ export function restore(backup) {
       return next;
     }
     if (event.type === 'monthlyClaim') {
-      if (![undefined, 2].includes(event.policy)) throw new Error('月別請求履歴の形式が無効です。');
+      if (![undefined, 2, 3].includes(event.policy) ||
+          (event.policy === 3 && (event.kind !== 'bill' || !Array.isArray(event.selectedKeys)))) throw new Error('月別請求履歴の形式が無効です。');
       const old = event.policy === undefined;
-      if (old && state.monthlyEvents?.some(item => item.policy === 2)) throw new Error('旧形式の月別請求履歴の順序が無効です。');
+      if (old && state.monthlyEvents?.some(item => [2, 3].includes(item.policy))) throw new Error('旧形式の月別請求履歴の順序が無効です。');
       const expected = buildMonthlyEvent(state, event.month, event.kind, event.at, {
         ...(event.kind === 'manual' ? {
           amounts: event.rows.map(row => [row.key, row.amount]), total: old ? event.after : event.inputTotal
         } : {}),
+        ...(event.policy === 3 ? { selectedKeys: event.selectedKeys } : {}),
         reason: event.reason, confirmReviewed: Array.isArray(event.reviewedKeys)
       }, old);
       if (!same(event, expected)) throw new Error('月別請求履歴の金額または内訳が一致しません。');
@@ -839,6 +856,23 @@ export function deleteLatestImport(backup, index) {
 export function billable(claim) {
   return Boolean(claim?.hasData && !claim.needsReview && !claim.gaps.length && !claim.held &&
     Number.isSafeInteger(claim.due) && claim.due > 0);
+}
+
+export function partialBillRows(claim) {
+  if (!billable(claim) || claim.unallocated !== 0) return [];
+  return claim.rows.filter(row => Number.isSafeInteger(row.delta) && row.delta > 0);
+}
+
+export function partialBillingMessage(month, claim, selectedKeys) {
+  if (!Array.isArray(selectedKeys)) throw new Error('請求する項目を選択してください。');
+  const rows = partialBillRows(claim).filter(row => selectedKeys.includes(row.key));
+  if (!monthOK(month) || claim?.month !== month || !rows.length ||
+      rows.length !== selectedKeys.length || new Set(selectedKeys).size !== selectedKeys.length) {
+    throw new Error('請求する項目を選択してください。');
+  }
+  const amount = sum(rows.map(row => row.delta));
+  return [`${month.slice(0, 4)}年${Number(month.slice(5))}月分の請求額：${yen(amount)}`,
+    ...rows.map(row => `${row.large} ／ ${row.middle}：${yen(row.delta)}`)].join('\n');
 }
 
 export function outstandingOverview(claims) {
