@@ -834,3 +834,63 @@ export function deleteLatestImport(backup, index) {
   }
   return { next, prepared, resets, restores };
 }
+
+// Presentation-only helpers: they never modify the stored event log.
+export function billable(claim) {
+  return Boolean(claim?.hasData && !claim.needsReview && !claim.gaps.length && !claim.held &&
+    Number.isSafeInteger(claim.due) && claim.due > 0);
+}
+
+export function outstandingOverview(claims) {
+  const ready = [], refunds = [], review = [];
+  for (const [month, claim] of [...claims].sort(([a], [b]) => b.localeCompare(a))) {
+    if (billable(claim)) ready.push({ month, claim });
+    else if (claim.needsReview || !claim.hasData || claim.gaps.length || claim.held) review.push({ month, claim });
+    else if (claim.due < 0) refunds.push({ month, claim });
+  }
+  const safeTotal = items => { try { return sum(items.map(({ claim }) => claim.due)); } catch { return null; } };
+  return { ready, refunds, review, total: safeTotal(ready), refundTotal: safeTotal(refunds) };
+}
+
+export function billingMessage(month, claim) {
+  if (!monthOK(month) || !billable(claim) || claim.month !== month) throw new Error('請求可能な未請求額を確認してください。');
+  const groups = new Map();
+  for (const item of claim.rows) {
+    if (!Number.isSafeInteger(item.delta)) throw new Error('請求内訳を確認してください。');
+    groups.set(item.large, [...(groups.get(item.large) ?? []), item.delta]);
+  }
+  const entries = [...groups].map(([name, values]) => [name, sum(values)]).filter(([, value]) => value !== 0);
+  if (claim.unallocated) entries.push(['請求済み未配分額の調整', -claim.unallocated]);
+  if (sum(entries.map(([, amount]) => amount)) !== claim.due) throw new Error('請求内訳と合計が一致しません。');
+  return [`${month.slice(0, 4)}年${Number(month.slice(5))}月分の請求額：${yen(claim.due)}`,
+    ...entries.map(([name, amount]) => `${name}：${yen(amount)}`)].join('\n');
+}
+
+export function presentationDiff(before, after) {
+  const old = derive(before), next = derive(after);
+  const oldClaims = monthlyClaims(before), newClaims = monthlyClaims(after);
+  const keys = [...new Set([...old.months.keys(), ...next.months.keys(), ...oldClaims.keys(), ...newClaims.keys()])].sort().reverse();
+  const values = (month, derived, claims) => {
+    const cash = derived.months.get(month), claim = claims.get(month);
+    const status = !claim ? '未取得' : claim.needsReview ? '請求済み額の確認が必要' : !claim.hasData ? '未取得' :
+      claim.gaps.length ? '最新取得結果を確認' : claim.held ? '対象外カテゴリーの増額を確認' :
+      claim.due < 0 ? '返金・減額訂正' : claim.due > 0 ? '未請求あり' : '未請求なし';
+    return [cash?.income?.total_jpy, cash?.expenses?.total_jpy, claim?.total, claim?.baseline,
+      claim?.needsReview ? null : claim?.due, status].map(value => value ?? null);
+  };
+  const labels = ['収入', '支出', '請求対象累計', '請求済み額', '未請求額', '請求状況'];
+  const months = keys.map(month => {
+    const a = values(month, old, oldClaims), b = values(month, next, newClaims);
+    return { month, rows: labels.map((label, i) => ({ label, before: a[i], after: b[i], text: i === 5 })) };
+  }).filter(item => item.rows.some(row => row.before !== row.after));
+  const assets = [['純資産', 'net'], ['総資産', 'gross'], ['負債', 'debt']].map(([label, key]) => ({
+    label, before: old.assets[0]?.[key] ?? null, after: next.assets[0]?.[key] ?? null
+  }));
+  return { months, assets: assets.some(row => row.before !== row.after) ? assets : [] };
+}
+
+export function historyMatches(text, months, query = '', month = '') {
+  const normalize = value => String(value).normalize('NFKC').toLowerCase().replace(/[,¥￥]/g, '');
+  const searchable = normalize([text, ...months, ...months.map(key => monthOK(key) ? `${key.slice(0, 4)}年${Number(key.slice(5))}月` : '')].join(' '));
+  return (!month || months.includes(month)) && normalize(query).trim().split(/\s+/).every(word => searchable.includes(word));
+}

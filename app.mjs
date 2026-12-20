@@ -1,7 +1,9 @@
-import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore, deleteLatestImport } from './finance.mjs';
+import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore, deleteLatestImport, billable, outstandingOverview, billingMessage, presentationDiff, historyMatches } from './finance.mjs';
 import { musePromptForMonth } from './muse.mjs';
 
 const KEY = 'finance_dashboard_v1';
+const BACKUP_KEY = 'finance_dashboard_backup_export_v1';
+const BACKUP_INTERVAL = 7 * 24 * 60 * 60 * 1000;
 const SAVE_CONFLICT = '別の画面で保存内容が変更されたため、今回の変更は保存されませんでした。最新データで操作をやり直してください。';
 const SAVE_READ_ONLY = 'このブラウザーでは Web Locks API を利用できないため、データ消失を防ぐ目的で読み取り専用になっています。保存するには対応ブラウザーで開いてください。';
 const $ = id => document.getElementById(id);
@@ -18,6 +20,8 @@ let page = 'home';
 let selectedMonth = '';
 let billingMonth = '';
 let historyFilter = 'all';
+let historyQuery = '';
+let historyMonth = '';
 let running = false;
 
 const pages = {
@@ -191,6 +195,84 @@ function recentBillCard(title, bill, { global = false } = {}) {
   section.querySelector('time').dateTime = bill.at;
   return section;
 }
+function copyBillAction(month, claim, { compact = false } = {}) {
+  const status = p('', 'muted');
+  status.setAttribute('role', 'status');
+  const field = el('textarea', 'bill-copy-field');
+  field.readOnly = true;
+  field.rows = 4;
+  field.hidden = true;
+  field.setAttribute('aria-label', '請求明細テキスト');
+  const copy = button('請求明細をコピー', async () => {
+    try { field.value = billingMessage(month, claim); }
+    catch (error) { status.textContent = error.message; return; }
+    try {
+      await navigator.clipboard.writeText(field.value);
+      status.textContent = '請求明細をコピーしました。請求は確定していません。';
+    } catch {
+      field.hidden = false;
+      status.textContent = '明細を長押ししてコピーしてください。請求は確定していません。';
+      field.focus();
+      field.select();
+    }
+  }, compact ? 'claim-copy compact-copy' : 'claim-copy');
+  copy.prepend(lineIcon('M8 8h12v13H8z M16 5V3H4v14h1'));
+  copy.disabled = !billable(claim);
+  return el('div', 'stack bill-copy', copy, status, field);
+}
+
+function outstandingCard(claims, compact = false) {
+  const info = outstandingOverview(claims);
+  const section = card('全期間の未請求額',
+    el('strong', 'amount outstanding-amount', info.total == null ? '合計が上限を超えています' : yen(info.total)),
+    p(`請求可能な月：${info.ready.length}件`, 'muted'));
+  section.classList.add('outstanding-card');
+  const entries = (items, label, mode) => {
+    if (!items.length) return;
+    section.append(el('h3', 'outstanding-heading', label));
+    for (const { month, claim } of items) {
+      const action = button('', () => selectBillingMonth(month), 'outstanding-row');
+      action.setAttribute('aria-label', `${monthLabel(month)}の${label}`);
+      action.append(el('span', '', el('strong', '', monthLabel(month)), el('small', '', billingStatus(claim))),
+        el('strong', 'number', mode === 'review' ? '要確認' : yen(claim.due)), lineIcon('M9 5l7 7-7 7'));
+      section.append(action);
+    }
+  };
+  if (compact) {
+    if (info.ready.length || info.refunds.length || info.review.length) {
+      section.append(p(`返金・減額訂正 ${info.refunds.length}件 ／ 要確認 ${info.review.length}件`, 'muted'),
+        button('全期間の請求状況を見る', () => {
+          go('claims');
+          document.getElementById('all-billing')?.scrollIntoView({ block: 'start' });
+        }, 'subtle-button'));
+    }
+  } else {
+    entries(info.ready, '未請求', 'ready');
+    if (info.refunds.length) {
+      section.append(row('返金・減額訂正の合計（別管理）', info.refundTotal == null ? '合計上限超過' : yen(info.refundTotal)));
+      entries(info.refunds, '返金・減額訂正', 'refund');
+    }
+    entries(info.review, '要確認', 'review');
+    if (!info.ready.length && !info.refunds.length && !info.review.length) section.append(empty('未請求・要確認の月はありません。'));
+    section.id = 'all-billing';
+  }
+  return section;
+}
+
+function lastBackupExport() {
+  try {
+    const value = Number(localStorage.getItem(BACKUP_KEY));
+    return Number.isFinite(value) && value > 0 && value <= Date.now() ? value : null;
+  } catch { return null; }
+}
+function backupReminder() {
+  const last = lastBackupExport();
+  if (!backup.events.length || storageError || (last && Date.now() - last < BACKUP_INTERVAL)) return null;
+  return card(null, el('div', 'backup-notice',
+    el('div', '', el('strong', '', 'JSONバックアップを保存'), p(last ? '前回の書き出しから7日以上経過' : 'バックアップの書き出し記録がありません', 'muted')),
+    button('設定へ', () => go('settings'), 'subtle-button')));
+}
+
 function renderHome({ months, assets, latest }) {
   const thisMonth = localMonth();
   const claims = monthlyClaims(state);
@@ -235,10 +317,11 @@ function renderHome({ months, assets, latest }) {
     comparison.replaceChildren(p(`${monthLabel(month)} ／ ${statusLabel(current)} ／ ${comparisonLabel(current, priorMonth)}`, 'muted'), cashMetrics(current, priorMonth));
     billing.replaceChildren(billingFocus('親への未請求額', claim,
       button('請求を確認', () => selectBillingMonth(month), 'claim-action')), lastBill);
+    billing.firstElementChild.append(copyBillAction(month, claim, { compact: true }));
   };
   select.onchange = () => chooseMonth(select.value);
   updateMonth();
-  view.append(monthBar.node, billing, homeActions(), updated, monthly, hero);
+  view.append(...[monthBar.node, billing, homeActions(), updated, outstandingCard(claims, true), backupReminder(), monthly, hero].filter(Boolean));
 }
 function claimHistory(month) {
   const items = month === undefined ? [...state.claims, ...(state.monthlyEvents ?? [])] : month.history;
@@ -247,7 +330,9 @@ function claimHistory(month) {
     const amount = item.kind === 'baseline' ? sum(item.rows.map(row => row.amount)) :
       item.kind === 'bill' ? item.due : item.after;
     const detail = [item.month && monthLabel(item.month), date(item.at)].filter(Boolean).join(' ／ ');
-    return row(names[item.kind], amount == null ? '旧履歴（複数月）' : yen(amount), detail);
+    const entry = row(names[item.kind], amount == null ? '旧履歴（複数月）' : yen(amount), detail);
+    const months = [item.month, ...item.rows.map(row => row.month)].filter(Boolean);
+    return historyEntry(entry, months, item.at);
   }) : [empty('請求履歴はまだありません。')];
 }
 
@@ -297,7 +382,7 @@ function renderClaims() {
   if (!groups.size) details.append(empty('請求対象の内訳がありません。'));
   if (claim?.unallocated) details.append(row('カテゴリー未配分の請求済み額', yen(claim.unallocated)));
   const confirm = button('請求を確定', () => openBillingEvent(month, 'bill'), 'primary');
-  confirm.disabled = !claim?.hasData || claim.gaps.length > 0 || claim.needsReview || claim.held || claim.due <= 0;
+  confirm.disabled = !billable(claim);
   const full = button('全額を請求済みに設定', () => openBillingEvent(month, 'full', {}, saved, { claim }));
   full.disabled = !claim?.hasData || claim.gaps.length > 0;
   const manual = button('請求済み額を修正', () => openPaidEditor(month, claim));
@@ -326,6 +411,7 @@ function renderClaims() {
   }
   const monthBar = monthToolbar(selector, selectBillingMonth, direction => adjacentMonth(month, direction));
   const focus = billingFocus('未請求額', claim, confirm);
+  focus.append(copyBillAction(month, claim));
   confirm.classList.add('claim-action');
   const recent = recentBillCard('前回の請求（対象月）', latestConfirmedBill(state, month));
   const management = card('請求済み額の管理',
@@ -336,9 +422,32 @@ function renderClaims() {
   const updated = el('div', 'data-freshness', p('最新の請求データ取得', 'muted'),
     el('strong', 'number', date(claim?.at)));
   view.append(monthBar.node, el('div', 'billing-grid', focus, recent), homeActions(month),
-    updated, details, overview, history, management, corrections);
+    updated, details, outstandingCard(months), overview, history, management, corrections);
 }
 
+function diffPanel(before, after) {
+  const diff = presentationDiff(before, after);
+  const section = el('section', 'diff-panel', el('h3', '', '金額の変更プレビュー'));
+  const table = (label, rows) => {
+    const table = el('table', 'diff-table');
+    const head = el('thead', '', el('tr', '', el('th', '', '項目'), el('th', '', '変更前'), el('th', '', '変更後')));
+    const body = el('tbody', '');
+    for (const item of rows) {
+      const format = value => item.text ? (value ?? '未取得') : yen(value);
+      const label = el('th', '', item.label);
+      label.scope = 'row';
+      body.append(el('tr', item.before !== item.after ? 'changed' : '', label,
+        el('td', 'number', format(item.before)), el('td', 'number', format(item.after))));
+    }
+    table.append(head, body);
+    const wrapper = el('section', 'diff-group', el('h4', '', label), table);
+    return wrapper;
+  };
+  for (const item of diff.months) section.append(table(monthLabel(item.month), item.rows));
+  if (diff.assets.length) section.append(table('最新の資産残高', diff.assets));
+  if (!diff.months.length && !diff.assets.length) section.append(p('表示金額・請求状況に変化はありません。', 'muted'));
+  return section;
+}
 function openImportRestore(item, side) {
   const base = saved;
   const target = item[side];
@@ -371,6 +480,7 @@ function openImportDelete(item) {
     row('取得日時', date(item.record.at)),
     p('この取り込みの収支・資産データを履歴から完全に削除し、取り込み前の状態に戻します。削除後は履歴から復元できません。'),
     p(`月別収支 ${current.months.size}件 → ${desired.months.size}件 ／ 資産履歴 ${current.assets.length}件 → ${desired.assets.length}件`, 'muted'),
+    diffPanel(state, result.prepared),
     result.restores > 0 && p('このデータに対する取り消し・復元の操作履歴も削除します。', 'muted'),
     changes.length > 0 && el('div', 'stack', p('取り込みと同時に設定した請求額リセットも取り消します。'), el('ul', '', ...changes.map(text => el('li', '', text)))),
     p('それ以前のデータ、確定済み請求、その他の請求済み額の修正と設定は保持します。', 'muted'),
@@ -378,6 +488,12 @@ function openImportDelete(item) {
       button('削除する', () => save(result.next, '最新の取り込みデータを削除しました。', { base }), 'delete-confirm')));
 }
 
+function historyEntry(node, months, extra = '') {
+  const periods = [...new Set(months.filter(key => /^\d{4}-(0[1-9]|1[0-2])$/.test(key ?? '')))];
+  node.dataset.historyMonths = periods.join(' ');
+  node.dataset.historyText = [node.querySelector('.row')?.textContent ?? node.textContent, extra].join(' ');
+  return node;
+}
 function renderHistory({ assets, months }) {
   const history = state.importHistory ?? [];
   const latest = history.at(-1);
@@ -387,19 +503,23 @@ function renderHistory({ assets, months }) {
     const record = item.record;
     const action = button('この時点に復元', () => openImportRestore(item, 'after'), 'restore-action');
     action.disabled = active;
-    return el('div', 'history-entry',
+    const node = el('div', 'history-entry',
       row(date(record?.at ?? item.savedAt), active ? '反映済み（現在）' : record ? '取り込み' : '復元',
         record ? `${record.months.length}か月・資産${record.assets ? 1 : 0}件 ／ 保存 ${date(item.savedAt)}` : `操作日時 ${date(item.savedAt)}`),
       action,
       item === latestImport && button('このデータを削除', () => openImportDelete(item), 'delete-import'));
+    const periods = record ? [...record.months, ...(record.retained ?? [])].map(entry => entry.month) : [];
+    if (record?.assets?.date) periods.push(record.assets.date.slice(0, 7));
+    if (!periods.length) periods.push(localMonth(new Date(record?.at ?? item.savedAt)));
+    return historyEntry(node, periods, [record?.at, item.savedAt].filter(Boolean).join(' '));
   });
   const imports = card('取り込み履歴', latest && button('直前の取り込み・復元を取り消す', () => openImportRestore(latest, 'before'), 'undo-action'),
     ...(items.length ? items : [empty('取り込み履歴はありません。')]));
   const bills = card('請求確定履歴', ...claimHistory());
-  const balances = card('資産取得履歴', ...(assets.length ? [...assets].sort((a, b) => b.at.localeCompare(a.at)).map(item => row(date(item.at), yen(item.net), item.date ?? '残高基準日未取得')) : [empty('資産取得履歴はありません。')]));
+  const balances = card('資産取得履歴', ...(assets.length ? [...assets].sort((a, b) => b.at.localeCompare(a.at)).map(item => historyEntry(row(date(item.at), yen(item.net), item.date ?? '残高基準日未取得'), [item.date?.slice(0, 7) ?? localMonth(new Date(item.at))], item.at)) : [empty('資産取得履歴はありません。')]));
   const cashflow = card('過去の月別収支', ...(months.size ? [...months.keys()].sort().reverse().map(month => {
     const item = months.get(month);
-    return row(monthLabel(month), yen(item.balance), `${statusLabel(item)} ／ 取得 ${date(item.at)}`);
+    return historyEntry(row(monthLabel(month), yen(item.balance), `${statusLabel(item)} ／ 取得 ${date(item.at)}`), [month], item.at);
   }) : [empty('月別収支の履歴はありません。')]));
   const sections = { claims: bills, imports, assets: balances, cashflow };
   for (const section of Object.values(sections)) section.classList.add('history-card');
@@ -407,17 +527,67 @@ function renderHistory({ assets, months }) {
   filters.setAttribute('role', 'group');
   filters.setAttribute('aria-label', '履歴の絞り込み');
   const content = el('div', 'history-content');
+  const search = el('input', 'history-search');
+  search.type = 'search';
+  search.placeholder = '金額・日付・操作名で検索';
+  search.setAttribute('aria-label', '履歴を検索');
+  search.value = historyQuery;
+  const period = el('select', 'history-period');
+  period.setAttribute('aria-label', '履歴の対象年月');
+  const all = el('option', '', 'すべての年月');
+  all.value = '';
+  period.append(all);
+  const periods = [...new Set(Object.values(sections).flatMap(section =>
+    [...section.querySelectorAll('[data-history-months]')].flatMap(entry => entry.dataset.historyMonths.split(' ').filter(Boolean))))].sort().reverse();
+  if (historyMonth && !periods.includes(historyMonth)) periods.unshift(historyMonth);
+  for (const month of periods) {
+    const option = el('option', '', monthLabel(month));
+    option.value = month;
+    period.append(option);
+  }
+  period.value = historyMonth;
+  const count = p('', 'muted');
+  count.setAttribute('role', 'status');
+  const emptyResult = new Map(Object.values(sections).map(section => {
+    const message = empty('条件に一致する履歴がありません。');
+    message.hidden = true;
+    section.append(message);
+    return [section, message];
+  }));
+  const reset = button('クリア', () => {
+    historyQuery = historyMonth = '';
+    search.value = period.value = '';
+    update();
+  }, 'history-clear');
   const update = () => {
     for (const item of filters.children) item.setAttribute('aria-pressed', String(item.dataset.filter === historyFilter));
-    content.replaceChildren(...(historyFilter === 'all' ? Object.values(sections) : [sections[historyFilter]]));
+    const visibleSections = historyFilter === 'all' ? Object.values(sections) : [sections[historyFilter]];
+    let countVisible = 0;
+    const filtering = Boolean(historyQuery.trim() || historyMonth);
+    for (const section of Object.values(sections)) {
+      let matches = 0;
+      for (const entry of section.querySelectorAll('[data-history-months]')) {
+        const match = historyMatches(entry.dataset.historyText, entry.dataset.historyMonths.split(' ').filter(Boolean), historyQuery, historyMonth);
+        entry.hidden = !match;
+        if (match) matches++;
+      }
+      for (const child of section.children) if (child.matches('.undo-action, .empty') && child !== emptyResult.get(section)) child.hidden = filtering;
+      emptyResult.get(section).hidden = !filtering || matches > 0;
+      if (visibleSections.includes(section)) countVisible += matches;
+    }
+    reset.disabled = !filtering;
+    count.textContent = filtering ? `${countVisible}件の履歴` : '';
+    content.replaceChildren(...visibleSections);
   };
+  search.oninput = () => { historyQuery = search.value; update(); };
+  period.onchange = () => { historyMonth = period.value; update(); };
   for (const [key, label] of [['all', 'すべて'], ['claims', '請求'], ['imports', '取込'], ['assets', '資産'], ['cashflow', '収支']]) {
     const item = button(label, () => { historyFilter = key; update(); });
     item.dataset.filter = key;
     filters.append(item);
   }
   update();
-  view.append(filters, content);
+  view.append(filters, el('section', 'history-tools', search, el('div', 'history-tools-row', period, reset), count), content);
 }
 function decorateAction(action, path) {
   action.classList.add('setting-action');
@@ -464,12 +634,14 @@ function renderSettings({ attempts }) {
     el('div', 'actions', pairs.size ? button('選択内容を保存', () => setCategories(checks.filter(([, node]) => node.checked).map(([key]) => key)), 'primary') : null,
       state.claimKeys !== null ? button('既定に戻す', () => setCategories(null)) : null));
   const backups = card('バックアップと復元', p('バックアップは暗号化されていません。安全な場所に保管してください。', 'muted'),
+    p(lastBackupExport() ? `最終書き出し操作：${date(lastBackupExport())}` : 'バックアップの書き出し記録なし', 'muted'),
+    p('書き出し後はファイルアプリで保存を確認してください。7日以上経過するとホームでお知らせします。', 'muted'),
     el('div', 'setting-list',
       settingAction('JSONバックアップ', () => download(), 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'),
       preMonthlyBackup(backup) && settingAction('移行前のJSONを保存', () => download(preMonthlyBackup(backup), 'finance-before-monthly'), 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'),
       settingAction('JSON復元', openRestore, 'M12 15V3m-5 5 5-5 5 5M4 16v5h16v-5')),
     p(`この端末のデータ量：${new Intl.NumberFormat('ja-JP').format(new Blob([saved ?? '']).size)} バイト`, 'muted'));
-  const info = card('アプリ情報', p('資産台帳 2.1 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
+  const info = card('アプリ情報', p('資産台帳 2.2 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
     el('div', 'setting-list', settingAction('Muse用プロンプト', openPrompt, 'M8 8h12v13H8z M16 5V3H4v14h1')));
   const reset = card('データの消去', p('この端末の収支・資産・請求履歴・設定を消去します。', 'muted'),
     el('div', 'setting-list', settingAction('データ初期化', openReset, 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7', 'danger')));
@@ -496,7 +668,7 @@ function render() {
   catch (error) { view.append(p(error.message, 'errors')); }
 }
 function go(next, filter = 'all') {
-  if (next === 'history') historyFilter = filter;
+  if (next === 'history') { historyFilter = filter; historyQuery = historyMonth = ''; }
   page = next;
   render();
   window.scrollTo(0, 0);
@@ -533,7 +705,7 @@ function load() {
     storageError = `保存データを読み込めません。 ${error.message}`;
   }
 }
-async function save(next, message, { base, replaceInvalid = false }) {
+async function save(next, message, { base, replaceInvalid = false, resetBackupReminder = false }) {
   if (running) return false;
   running = true;
   try {
@@ -553,6 +725,7 @@ async function save(next, message, { base, replaceInvalid = false }) {
       backup = next;
       storageError = '';
     });
+    if (resetBackupReminder) { try { localStorage.removeItem(BACKUP_KEY); } catch {} }
     if (dialog.open) dialog.close();
     render();
     notify(message);
@@ -757,12 +930,14 @@ function previewImport(data, replaceSameTime = false) {
     reset.append(option);
   }
   const feedback = el('div', 'stack');
+  const difference = el('div', 'stack');
   const apply = button('取り込む', () => save(candidate, 'データを取り込みました。', { base }), 'primary');
   let candidate = next;
   const refresh = () => {
     feedback.replaceChildren();
     candidate = next;
     apply.disabled = !update.changed;
+    difference.replaceChildren(diffPanel(state, prepared));
     if (reset.value === 'keep') return;
     try {
       let working = prepared;
@@ -778,11 +953,13 @@ function previewImport(data, replaceSameTime = false) {
         working = restore(candidate);
         changes.push(`${monthLabel(month)}：請求済み額 ${yen(event.before)} → ${yen(event.after)}`);
       }
+      difference.replaceChildren(diffPanel(state, working));
       if (resetMonths.length < payload.months.length) feedback.append(p('古い取得日時・未取得項目・未反映の修正版がある月はリセット対象外です。', 'muted'));
       if (!changes.length) feedback.append(p('リセット対象の変更はありません。', 'muted'));
       else { apply.disabled = false; feedback.append(p('以下の月の請求済み額を変更します。過去の確定履歴は保持します。'), el('ul', '', ...changes.map(change => el('li', '', change)))); }
     } catch (error) {
       candidate = next;
+      difference.replaceChildren(diffPanel(state, prepared));
       feedback.append(p(error.message, 'errors'));
       apply.disabled = true;
     }
@@ -793,7 +970,7 @@ function previewImport(data, replaceSameTime = false) {
     replaceSameTime && p('同日時の修正版を取り込みます。古い日時・欠損のあるデータから既存の集計は保護します。'),
     lines, correct, claimGaps({ gaps }), el('label', 'stack', el('span', '', '親への請求額'), reset),
     p('今回のJSONと一致する取得済みの月のみ対象です。取り込みの取り消し・履歴復元では請求済み額の変更は取り消されません。', 'muted'),
-    feedback, el('div', 'actions', button('戻る', () => openImport()), apply));
+    difference, feedback, el('div', 'actions', button('戻る', () => openImport()), apply));
 }
 
 function openPaidEditor(month, claim, kind = 'manual') {
@@ -880,6 +1057,11 @@ function download(data = backup, name = 'finance-backup') {
   document.body.append(link);
   link.click();
   link.remove();
+  if (data === backup && name === 'finance-backup') {
+    try { localStorage.setItem(BACKUP_KEY, String(Date.now())); } catch { /* Do not prevent the download. */ }
+    render();
+    notify('JSONの書き出しを開始しました。ファイルアプリで保存を確認してください。');
+  }
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 function openRestore() {
@@ -901,14 +1083,14 @@ function openRestore() {
       })
     };
     confirmAction('復元の確認', `月別収支 ${months.size}件、資産 ${assets.length}件、請求履歴 ${prepared.claims.length + (prepared.monthlyEvents?.length ?? 0)}件でこの端末のデータを置き換えます。`,
-      () => save(next, 'バックアップを復元しました。', { base, replaceInvalid }), '復元する');
+      () => save(next, 'バックアップを復元しました。', { base, replaceInvalid, resetBackupReminder: true }), '復元する');
   });
 }
 function openReset() {
   const base = saved;
   const replaceInvalid = Boolean(storageError);
   confirmAction('データ初期化の確認', 'この端末に保存した資産台帳の収支・資産・請求履歴・設定をすべて消去します。',
-    () => save(blank(), '資産台帳のデータを初期化しました。', { base, replaceInvalid }), '初期化する');
+    () => save(blank(), '資産台帳のデータを初期化しました。', { base, replaceInvalid, resetBackupReminder: true }), '初期化する');
 }
 function openPrompt() {
   const field = promptField();

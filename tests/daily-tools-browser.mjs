@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFile } from 'node:fs/promises';
+import { sample } from './fictional.mjs';
+import { monthlyClaims, restore, yen } from '../finance.mjs';
+const require = createRequire(import.meta.url);
+const {chromium,webkit,devices} = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
+const engine = process.env.BROWSER_ENGINE === 'webkit' ? webkit : chromium;
+const browser = await engine.launch(engine === chromium ? {executablePath:process.env.CHROMIUM_PATH,args:['--no-sandbox']}:{});
+const url = process.env.TEST_URL ?? 'http://localhost:3000/increase-tracker/';
+const key = 'finance_dashboard_v1', backupKey = 'finance_dashboard_backup_export_v1';
+try {
+  for (const width of [320,402,440]) {
+    const context = await browser.newContext({...devices['iPhone 13'], viewport:{width,height:874}, colorScheme:width===402?'dark':'light'});
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        writeText: async text => { if (window.denyCopy) throw new Error('denied'); window.copiedBill=text; }
+      }});
+    });
+    const page=await context.newPage();
+    page.setDefaultTimeout(10000);
+    const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(url);
+    const nav = label=>page.getByRole('navigation').getByRole('button',{name:label,exact:true});
+    const dialog=page.getByRole('dialog');
+    const raw=()=>page.evaluate(key=>localStorage.getItem(key),key);
+    const ready=async()=>dialog.waitFor({state:'hidden'});
+    const preview=async data=>{
+      await page.getByRole('button',{name:'データ取り込み',exact:true}).tap();
+      await dialog.getByLabel('JSONを貼り付け').fill(JSON.stringify(data));
+      await dialog.getByRole('button',{name:'プレビュー'}).tap();
+      await dialog.getByRole('heading',{name:'金額の変更プレビュー'}).waitFor();
+    };
+    const tableRow=(label)=>dialog.locator('.diff-table tbody tr').filter({has:page.getByRole('rowheader',{name:label,exact:true})}).first();
+    const amount=async(label,before,after)=>{
+      assert.deepEqual(await tableRow(label).locator('td').allTextContents(),[yen(before),yen(after)]);
+    };
+    await nav('履歴').tap();
+    await preview(sample({claim:1000}));
+    await amount('未請求額',null,1000);
+    assert.equal(await raw(),null);
+    await dialog.getByRole('button',{name:'取り込む',exact:true}).tap(); await ready();
+    const first=await raw();
+    await preview(sample({claim:1500,at:'2026-12-02T01:00:00Z'}));
+    await amount('未請求額',1000,1500);
+    await dialog.getByLabel('親への請求額の取り扱い').selectOption('due');
+    await amount('未請求額',1000,0);
+    await amount('請求済み額',0,1500);
+    assert.equal(await raw(),first);
+    await dialog.getByLabel('親への請求額の取り扱い').selectOption('keep');
+    await amount('未請求額',1000,1500);
+    assert.ok(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+    await dialog.getByRole('button',{name:'取り込む',exact:true}).tap(); await ready();
+    const current=await raw();
+    await nav('ホーム').tap();
+    await page.getByLabel('表示する年月').selectOption('2026-11');
+    assert.equal(await page.locator('.outstanding-amount').textContent(),yen(1500));
+    await page.getByRole('button',{name:'請求明細をコピー',exact:true}).tap();
+    await page.getByText('請求明細をコピーしました。請求は確定していません。',{exact:true}).waitFor();
+    assert.match(await page.evaluate(()=>window.copiedBill),/2026年11月分の請求額/);
+    assert.equal(await raw(),current);
+    await page.evaluate(()=>window.denyCopy=true);
+    await page.getByRole('button',{name:'請求明細をコピー',exact:true}).tap();
+    assert.match(await page.getByLabel('請求明細テキスト').inputValue(),/2026年11月/);
+    assert.ok(await page.getByLabel('請求明細テキスト').isVisible());
+    await page.getByRole('button',{name:'全期間の請求状況を見る',exact:true}).tap();
+    await page.getByRole('button',{name:'2026年11月の未請求',exact:true}).tap();
+    assert.equal(await page.getByLabel('請求の対象年月').inputValue(),'2026-11');
+    await nav('履歴').tap();
+    await page.getByRole('group',{name:'履歴の絞り込み'}).getByRole('button',{name:'取込',exact:true}).tap();
+    await page.getByLabel('履歴の対象年月').selectOption('2026-11');
+    await page.getByLabel('履歴を検索').fill('2026-12-02');
+    assert.equal(await page.locator('.history-entry:visible').count(),1);
+    await page.getByLabel('履歴を検索').fill('存在しない履歴');
+    await page.getByText('条件に一致する履歴がありません。',{exact:true}).waitFor();
+    assert.equal(await page.locator('.history-entry:visible').count(),0);
+    await page.getByRole('button',{name:'クリア',exact:true}).tap();
+    await page.getByRole('button',{name:'このデータを削除',exact:true}).tap();
+    await amount('未請求額',1500,1000);
+    await dialog.getByRole('button',{name:'キャンセル'}).tap(); await ready();
+    assert.equal(await raw(),current);
+    await nav('ホーム').tap();
+    await page.getByText('バックアップの書き出し記録がありません',{exact:true}).waitFor();
+    await nav('設定').tap();
+    const [file]=await Promise.all([page.waitForEvent('download'),page.getByRole('button',{name:'JSONバックアップ',exact:true}).tap()]);
+    assert.deepEqual(JSON.parse(await readFile(await file.path(),'utf8')),JSON.parse(current));
+    await page.getByText(/最終書き出し操作/).waitFor();
+    assert.ok(Number(await page.evaluate(key=>localStorage.getItem(key),backupKey))>0);
+    await nav('ホーム').tap();
+    assert.equal(await page.locator('.backup-notice').count(),0);
+    await page.evaluate(key=>localStorage.setItem(key,String(Date.now()-8*86400000)),backupKey);
+    await page.reload();
+    await page.getByText('前回の書き出しから7日以上経過',{exact:true}).waitFor();
+    assert.equal(await raw(),current);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.equal(monthlyClaims(restore(JSON.parse(current))).get('2026-11').due,1500);
+    assert.deepEqual(errors,[]);
+    await context.close();
+    console.log(engine.name()+' '+width+': copy/fallback, totals, previews, search, backup reminder, immutable records OK');
+  }
+} finally { await browser.close(); }
