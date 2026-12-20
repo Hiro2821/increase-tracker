@@ -48,3 +48,14 @@ export function museSample() {
   });
   return data;
 }
+
+export function twoItems({foodAmount=1200, eduAmount=800, at='2026-12-01T01:00:00Z'}={}) {
+  const d = sample({claim:foodAmount, at});
+  const expenses=d.months[0].expenses;
+  expenses.categories[0].large_category='食費';
+  expenses.categories.push({large_category:'教養',amount_jpy:eduAmount,subcategories:[{middle_category:'請求分',amount_jpy:eduAmount}]});
+  expenses.total_jpy=foodAmount+eduAmount;
+  d.months[0].balance_jpy=d.months[0].income.total_jpy-expenses.total_jpy;
+  d.months[0].claim_subcategory=expenses.total_jpy;
+  return d;
+}

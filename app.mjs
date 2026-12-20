@@ -1,4 +1,4 @@
-import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore, deleteLatestImport, billable, outstandingOverview, billingMessage, presentationDiff, historyMatches } from './finance.mjs';
+import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore, deleteLatestImport, billable, outstandingOverview, billingMessage, partialBillRows, partialBillingMessage, presentationDiff, historyMatches } from './finance.mjs';
 import { musePromptForMonth } from './muse.mjs';
 
 const KEY = 'finance_dashboard_v1';
@@ -330,7 +330,9 @@ function claimHistory(month) {
     const amount = item.kind === 'baseline' ? sum(item.rows.map(row => row.amount)) :
       item.kind === 'bill' ? item.due : item.after;
     const detail = [item.month && monthLabel(item.month), date(item.at)].filter(Boolean).join(' ／ ');
-    const entry = row(names[item.kind], amount == null ? '旧履歴（複数月）' : yen(amount), detail);
+    const label = item.policy === 3 ? '一部請求確定' : names[item.kind];
+    const selected = item.policy === 3 ? item.rows.map(row => JSON.parse(row.key).join(' ／ ')).join('、') : '';
+    const entry = row(label, amount == null ? '旧履歴（複数月）' : yen(amount), [detail, selected].filter(Boolean).join(' ／ '));
     const months = [item.month, ...item.rows.map(row => row.month)].filter(Boolean);
     return historyEntry(entry, months, item.at);
   }) : [empty('請求履歴はまだありません。')];
@@ -411,7 +413,11 @@ function renderClaims() {
   }
   const monthBar = monthToolbar(selector, selectBillingMonth, direction => adjacentMonth(month, direction));
   const focus = billingFocus('未請求額', claim, confirm);
-  focus.append(copyBillAction(month, claim));
+  const partial = button('項目を選んで請求', () => openPartialBill(month, claim), 'claim-copy partial-bill-button');
+  partial.prepend(lineIcon('M4 6l2 2 4-4 M12 6h8 M4 12l2 2 4-4 M12 12h8 M4 18h6 M12 18h8'));
+  partial.disabled = !partialBillRows(claim).length;
+  focus.append(partial, copyBillAction(month, claim));
+  if (claim?.unallocated && billable(claim)) details.append(p('項目別の請求をするには、請求済み未配分額を先にカテゴリーへ配分してください。', 'muted'));
   confirm.classList.add('claim-action');
   const recent = recentBillCard('前回の請求（対象月）', latestConfirmedBill(state, month));
   const management = card('請求済み額の管理',
@@ -641,7 +647,7 @@ function renderSettings({ attempts }) {
       preMonthlyBackup(backup) && settingAction('移行前のJSONを保存', () => download(preMonthlyBackup(backup), 'finance-before-monthly'), 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5'),
       settingAction('JSON復元', openRestore, 'M12 15V3m-5 5 5-5 5 5M4 16v5h16v-5')),
     p(`この端末のデータ量：${new Intl.NumberFormat('ja-JP').format(new Blob([saved ?? '']).size)} バイト`, 'muted'));
-  const info = card('アプリ情報', p('資産台帳 2.2 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
+  const info = card('アプリ情報', p('資産台帳 2.3 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
     el('div', 'setting-list', settingAction('Muse用プロンプト', openPrompt, 'M8 8h12v13H8z M16 5V3H4v14h1')));
   const reset = card('データの消去', p('この端末の収支・資産・請求履歴・設定を消去します。', 'muted'),
     el('div', 'setting-list', settingAction('データ初期化', openReset, 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7', 'danger')));
@@ -1015,11 +1021,79 @@ function openPaidEditor(month, claim, kind = 'manual') {
   open('請求済み額を修正', p(monthLabel(month)), form);
 }
 
+function openPartialBill(month, claim) {
+  const base = saved;
+  const candidates = partialBillRows(claim);
+  if (!candidates.length) return;
+  const picks = candidates.map(item => {
+    const check = el('input', '');
+    check.type = 'checkbox';
+    check.setAttribute('aria-label', `${item.large} ／ ${item.middle}`);
+    const label = el('label', 'partial-row', check,
+      el('span', 'partial-label', el('strong', '', item.large), el('small', '', item.middle)),
+      el('strong', 'number', yen(item.delta)));
+    return { item, check, label };
+  });
+  const selected = () => picks.filter(x => x.check.checked).map(x => x.item.key);
+  const amount = el('strong', 'amount number', yen(0));
+  const remaining = el('strong', 'number', yen(claim.due));
+  const status = p('', 'muted');
+  status.setAttribute('role', 'status');
+  const message = el('textarea', 'bill-copy-field');
+  message.readOnly = true;
+  message.hidden = true;
+  message.setAttribute('aria-label', '選択した請求明細テキスト');
+  const apply = button('選択分の請求を確認', () => {
+    openBillingEvent(month, 'bill', { selectedKeys: selected() }, base, { error: status });
+  }, 'primary');
+  const copy = button('選択した請求明細をコピー', async () => {
+    try { message.value = partialBillingMessage(month, claim, selected()); }
+    catch (error) { status.textContent = error.message; return; }
+    try {
+      await navigator.clipboard.writeText(message.value);
+      status.textContent = '選択した明細をコピーしました。請求は確定していません。';
+    } catch {
+      if (message.value) { message.hidden = false; message.focus(); message.select(); }
+      status.textContent = '明細を長押ししてコピーしてください。請求は確定していません。';
+    }
+  });
+  const toggle = button('すべて選択', () => {
+    const checked = picks.some(x => !x.check.checked);
+    for (const x of picks) x.check.checked = checked;
+    update();
+  }, 'text-button');
+  const update = () => {
+    const keys = selected();
+    apply.disabled = copy.disabled = !keys.length;
+    status.textContent = '';
+    message.hidden = true;
+    message.value = '';
+    toggle.textContent = picks.every(x => x.check.checked) ? '選択解除' : 'すべて選択';
+    try {
+      const value = sum(picks.filter(x => x.check.checked).map(x => x.item.delta));
+      sum([claim.baseline, value]);
+      amount.textContent = yen(value);
+      remaining.textContent = yen(sum([claim.due, -value]));
+    } catch {
+      amount.textContent = remaining.textContent = '合計上限超過';
+      apply.disabled = copy.disabled = true;
+    }
+  };
+  for (const x of picks) x.check.onchange = update;
+  update();
+  open('項目を選んで請求', p(`${monthLabel(month)} ／ チェックした項目だけを請求済みにします。`),
+    el('div', 'partial-picker', toggle, ...picks.map(x => x.label)),
+    el('section', 'partial-total', p('今回の請求額', 'muted'), amount,
+      el('div', 'row', el('span', '', '確定後の残りの差額'), remaining)),
+    p('選択しなかった項目と返金・減額訂正はそのまま残ります。', 'muted'),
+    copy, status, message, el('div', 'actions', button('キャンセル', () => dialog.close()), apply));
+}
+
 function openBillingEvent(month, kind, input, base = saved, { claim, error } = {}) {
   try {
     const event = makeMonthlyEvent(state, month, kind, new Date().toISOString(), { ...input, confirmReviewed: Boolean(claim?.needsReview) });
     const source = monthlyBackup();
-    const description = kind === 'bill' ? `${monthLabel(month)}の請求額 ${yen(event.due)} を確定します。` :
+    const description = kind === 'bill' ? `${monthLabel(month)}の${event.policy === 3 ? '選択した項目の' : ''}請求額 ${yen(event.due)} を確定します。` :
       `${monthLabel(month)}の請求済み金額を ${yen(event.before)} から ${yen(event.after)} に修正します。`;
     const changes = event.rows.filter(item => item.before !== item.amount);
     const details = changes.length ? el('ul', '', ...changes.map(item => el('li', '',
@@ -1037,10 +1111,11 @@ function openBillingEvent(month, kind, input, base = saved, { claim, error } = {
       check.onchange = () => { apply.disabled = !check.checked; };
       acknowledgement = el('label', 'check', check, el('span', '', 'この月の実際の請求済み金額を確認しました'));
     }
-    open(kind === 'bill' ? '請求を確定' : '請求済み額の修正を確認', p(description), details,
+    open(kind === 'bill' ? (event.policy === 3 ? '選択分の請求を確定' : '請求を確定') : '請求済み額の修正を確認', p(description), details,
+      event.policy === 3 && p(`確定後の残りの差額：${yen(sum([monthlyClaims(state).get(month).due, -event.due]))}。選択しなかった項目は変更しません。`, 'muted'),
       event.unallocated ? p(`カテゴリー未配分 ${yen(event.unallocated)}`) : null,
       event.reason ? p(`返金・訂正理由　${event.reason}`) : null, acknowledgement,
-      el('div', 'actions', apply));
+      el('div', 'actions', event.policy === 3 && button('キャンセル', () => dialog.close()), apply));
   } catch (failure) {
     if (error) error.textContent = failure.message;
     else if (kind === 'full' && claim && failure.code === 'correction-reason') openPaidEditor(month, claim, 'full');

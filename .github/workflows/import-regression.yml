@@ -1,7 +1,7 @@
 name: Asset Ledger regression
 on:
   push:
-    branches: ['chatgpt/import-recovery', 'chatgpt/billing-visual-refresh', 'chatgpt/delete-latest-import', 'chatgpt/daily-tools-22']
+    branches: ['chatgpt/import-recovery', 'chatgpt/billing-visual-refresh', 'chatgpt/delete-latest-import', 'chatgpt/daily-tools-22', 'chatgpt/partial-billing-23']
   pull_request:
     paths: ['*.mjs', '*.js', '*.css', '*.html', 'tests/**', '.github/workflows/import-regression.yml']
 permissions:
@@ -28,7 +28,7 @@ jobs:
           export BILLING_SCREENSHOT_DIR="$RUNNER_TEMP/billing-screenshots"
           export IPHONE_SCREENSHOT_DIR="$RUNNER_TEMP/iphone-screenshots"
           failures=0
-          for script in browser concurrent-save dialog-browser muse-browser pwa-update import-recovery-browser import-delete-browser daily-tools-browser billing-presentation-browser iphone-ui-browser; do
+          for script in browser concurrent-save dialog-browser muse-browser pwa-update import-recovery-browser import-delete-browser daily-tools-browser partial-billing-browser billing-presentation-browser iphone-ui-browser; do
             echo "::group::${script}"
             node "tests/${script}.mjs" || failures=1
             echo "::endgroup::"
@@ -36,6 +36,7 @@ jobs:
           BROWSER_ENGINE=webkit node tests/import-recovery-browser.mjs || failures=1
           BROWSER_ENGINE=webkit node tests/import-delete-browser.mjs || failures=1
           BROWSER_ENGINE=webkit node tests/daily-tools-browser.mjs || failures=1
+          BROWSER_ENGINE=webkit node tests/partial-billing-browser.mjs || failures=1
           BROWSER_ENGINE=webkit BILLING_SCREENSHOT_DIR= node tests/billing-presentation-browser.mjs || failures=1
           BROWSER_ENGINE=webkit IPHONE_SCREENSHOT_DIR= node tests/iphone-ui-browser.mjs || failures=1
           exit "$failures" 
