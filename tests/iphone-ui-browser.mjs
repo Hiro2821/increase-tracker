@@ -49,7 +49,7 @@ try {
       async function fit() {
         const status = await page.evaluate(() => {
           const bar = document.querySelector('.tabbar').getBoundingClientRect();
-          const targets = [...document.querySelectorAll('nav button, .month-step, .home-actions button, .history-filters button, .setting-action, .month-list-button')]
+          const targets = [...document.querySelectorAll('nav button, .month-step, .home-actions button, .history-filters button, .setting-action, .month-list-button, .claim-copy, .outstanding-row, .history-clear')]
             .filter(e => e.getClientRects().length && !e.disabled).map(e => { const r = e.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; });
           return { noOverflow: document.documentElement.scrollWidth <= innerWidth, barVisible: Math.abs(bar.bottom - innerHeight) <= 1, targets: targets.every(Boolean) };
         });
@@ -103,7 +103,7 @@ try {
       assert.equal(await page.getByLabel('表示する年月').inputValue(), nov);
       await nav('設定').tap();
       for (const label of ['JSONバックアップ','JSON復元','Muse用プロンプト','データ初期化']) assert.equal(await page.getByRole('button', { name: label, exact: true }).count(), 1);
-      await page.getByText('資産台帳 2.1', { exact: false }).waitFor();
+      await page.getByText('資産台帳 2.2', { exact: false }).waitFor();
       await fit(); await shot('settings');
       assert.equal(await page.evaluate(key => localStorage.getItem(key), key), serialized);
       assert.deepEqual(errors, []);

@@ -1,4 +1,4 @@
-/* Asset Ledger 2.0 — a single-column, touch-first interface. */
+/* Asset Ledger 2.2 — a single-column, touch-first interface. */
 :root {
   color-scheme: light;
   --background: #f3f3f2;
@@ -309,4 +309,43 @@ textarea { display: block; inline-size: 100%; min-inline-size: 0; max-inline-siz
 }
 @media (prefers-reduced-motion: no-preference) {
   button { transition: background-color .12s, filter .12s; }
+}
+
+/* The new controls use the same high-contrast monochrome touch surfaces. */
+.bill-copy { min-width: 0; gap: 3px; }
+.bill-copy [role="status"]:empty { display: none; }
+.claim-copy { width: 100%; min-height: 48px; display: flex; align-items: center; justify-content: center; gap: 7px; color: #f7f7f5; background: transparent; border-color: var(--hero-line); font-size: 14px; }
+.claim-copy svg { flex: none; width: 17px; height: 17px; }
+.claim-copy:focus-visible { outline-color: #fff; }
+.bill-copy-field { font-family: inherit; }
+.outstanding-card { scroll-margin-top: 16px; }
+.outstanding-amount { font-size: 32px; margin: 5px 0; }
+.outstanding-heading { margin: 11px 0 3px; font-size: 12px; color: var(--muted); }
+.outstanding-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto) 14px; text-align: left; align-items: center; gap: 8px; width: 100%; min-height: 55px; background: transparent; border: 0; border-top: 1px solid var(--line); border-radius: 0; padding: 9px 0; }
+.outstanding-row small { display: block; font-weight: 500; }
+.outstanding-row svg { width: 15px; height: 15px; color: var(--muted); }
+.outstanding-card > .subtle-button { width: 100%; margin-top: 8px; }
+.backup-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.backup-notice > div { min-width: 0; }
+.backup-notice button { flex-shrink: 0; min-height: 44px; }
+.history-tools { display: grid; gap: 6px; }
+.history-search { width: 100%; border: 1px solid var(--line); background: var(--surface); border-radius: 13px; min-height: 48px; padding: 10px 12px; font-size: 16px; }
+.history-tools-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.history-tools-row select { width: 100%; }
+.history-clear { min-height: 48px; }
+.history-tools [role="status"]:empty { display: none; }
+.diff-panel { display: grid; gap: 9px; min-width: 0; }
+.diff-panel h3 { font-weight: 720; }
+.diff-group { border: 1px solid var(--line); border-radius: 13px; overflow: hidden; }
+.diff-group h4 { margin: 0; font-size: 13px; background: var(--surface-soft); padding: 9px; }
+.diff-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
+.diff-table th, .diff-table td { padding: 8px 5px; border-top: 1px solid var(--line); overflow-wrap: anywhere; text-align: right; }
+.diff-table th:first-child { width: 36%; text-align: left; font-weight: 600; }
+.diff-table thead th { color: var(--muted); font-size: 11px; }
+.diff-table .changed td:last-child { background: var(--surface-soft); font-weight: 750; }
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: filter .1s; }
+  .claim-action, .claim-copy, .home-actions button { transition: filter .1s, transform .1s; }
+  :is(.claim-action, .claim-copy, .home-actions button):active:not(:disabled) { transform: scale(.98); }
+  nav button { transition: none; }
 }
