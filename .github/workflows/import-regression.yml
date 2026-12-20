@@ -1,7 +1,7 @@
 name: Import recovery regression
 on:
   push:
-    branches: ['chatgpt/import-recovery']
+    branches: ['chatgpt/import-recovery', 'chatgpt/billing-visual-refresh']
   pull_request:
     paths: ['*.mjs', '*.js', '*.css', '*.html', 'tests/**', '.github/workflows/import-regression.yml']
 permissions:
@@ -24,11 +24,21 @@ jobs:
           ln -s "$GITHUB_WORKSPACE" /tmp/finance-test/increase-tracker
           python3 -m http.server 3000 --directory /tmp/finance-test >/tmp/finance-server.log 2>&1 &
           for i in $(seq 1 20); do curl -fsS http://localhost:3000/increase-tracker/ >/dev/null && break; sleep 1; done
+          mkdir -p "$RUNNER_TEMP/billing-screenshots"
+          export BILLING_SCREENSHOT_DIR="$RUNNER_TEMP/billing-screenshots"
           failures=0
-          for script in browser concurrent-save dialog-browser muse-browser pwa-update import-recovery-browser; do
+          for script in browser concurrent-save dialog-browser muse-browser pwa-update import-recovery-browser billing-presentation-browser; do
             echo "::group::${script}"
             node "tests/${script}.mjs" || failures=1
             echo "::endgroup::"
           done
           BROWSER_ENGINE=webkit node tests/import-recovery-browser.mjs || failures=1
+          BROWSER_ENGINE=webkit BILLING_SCREENSHOT_DIR= node tests/billing-presentation-browser.mjs || failures=1
           exit "$failures" 
+      - name: Upload billing screen captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: billing-screen-captures
+          path: ${{ runner.temp }}/billing-screenshots
+          if-no-files-found: ignore

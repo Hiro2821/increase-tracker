@@ -1,4 +1,4 @@
-import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore } from './finance.mjs';
+import { VERSION, yen, sum, fresh, validate, exportImport, derive, plan, claimEntries, monthlyClaims, latestConfirmedBill, makeMonthlyEvent, importResetMonths, preMonthlyBackup, restore } from './finance.mjs';
 import { musePromptForMonth } from './muse.mjs';
 
 const KEY = 'finance_dashboard_v1';
@@ -130,9 +130,42 @@ function assetTrend(assets) {
     label: day, time: Date.parse(day), value
   })), '残高基準日ごとの純資産の推移');
 }
+function billingFocus(title, claim, action, { showTotals = true } = {}) {
+  const status = billingStatus(claim);
+  const section = el('section', 'card claim-focus',
+    el('h2', '', title),
+    el('strong', 'amount claim-amount', yen(claim?.needsReview ? null : claim?.due)),
+    p(status, 'claim-status'),
+    claim?.due < 0 && status !== '返金・減額訂正' && p('保存済み集計に返金・減額訂正あり', 'muted'),
+    showTotals && el('div', 'claim-totals',
+      el('div', '', p('請求対象累計額', 'muted'), el('strong', 'number', yen(claim?.total))),
+      el('div', '', p(claim?.needsReview ? '旧基準額（要確認）' : '請求済み金額', 'muted'), el('strong', 'number', yen(claim?.baseline)))),
+    claim?.needsReview && p('実際の請求済み額を確認し、この月の金額を修正してください。', 'muted'),
+    claim?.gaps.length > 0 && claimGaps(claim),
+    action);
+  return section;
+}
+function recentBillCard(title, bill, { global = false } = {}) {
+  const section = card(title);
+  section.classList.add('recent-bill');
+  if (!bill) {
+    section.append(empty('請求確定の記録はありません。'));
+    return section;
+  }
+  section.append(
+    el('strong', 'amount recent-amount', bill.amount == null ? '月別金額不明' : yen(bill.amount)),
+    el('div', 'recent-meta',
+      p('確定日時', 'muted'), el('time', 'number', date(bill.at)),
+      p('対象月', 'muted'), p(bill.months.length ? bill.months.map(monthLabel).join('・') : '不明', 'number')),
+    bill.amount == null && p('旧形式の複数月一括請求のため、この月の確定額は特定できません。', 'muted'),
+    global && bill.months.length > 1 && p('複数月の合計額', 'muted'));
+  section.querySelector('time').dateTime = bill.at;
+  return section;
+}
 function renderHome({ months, assets, latest }) {
   const thisMonth = localMonth();
-  const choices = [...new Set([thisMonth, ...months.keys()])].sort().reverse();
+  const claims = monthlyClaims(state);
+  const choices = [...new Set([thisMonth, ...months.keys(), ...claims.keys()])].sort().reverse();
   const select = el('select', 'period');
   select.setAttribute('aria-label', '表示する年月');
   for (const month of choices) {
@@ -141,31 +174,35 @@ function renderHome({ months, assets, latest }) {
     select.append(option);
   }
   select.value = choices.includes(selectedMonth) ? selectedMonth : thisMonth;
+  const monthBar = el('div', 'month-toolbar', el('label', '', '対象年月'), select);
+  select.id = 'home-month';
+  monthBar.querySelector('label').htmlFor = select.id;
 
   const last = assets[0];
   const hero = el('section', 'card hero',
     el('div', '', el('h2', '', '純資産'), el('strong', 'amount', yen(last?.net)),
       row('総資産', yen(last?.gross)), row('負債', yen(last?.debt))),
     el('div', '', el('h2', '', '資産推移'), assetTrend(assets)));
-  const monthly = card(null, el('div', 'hd month-heading', el('h2', '', '月別収支・前月比'), select));
+  const monthly = card('月別収支・前月比');
   const comparison = el('div', 'stack');
   monthly.append(comparison);
-  const due = card('親への未請求額');
-  const updated = card('最終データ取得', el('strong', 'number', date(latest)), el('div', 'actions', button('取り込み履歴', () => go('history'))));
+  const billing = el('div', 'billing-grid');
+  const updated = el('div', 'data-freshness', p('最終データ取得', 'muted'),
+    el('strong', 'number', date(latest)), button('取り込み履歴', () => go('history')));
+  const lastBill = recentBillCard('前回の請求（全期間）', latestConfirmedBill(state), { global: true });
+  lastBill.append(button('請求確定履歴を見る', () => go('history'), 'subtle-button'));
   const updateMonth = () => {
     const month = select.value;
     const current = months.get(month);
     const priorMonth = months.get(previousMonth(month));
-    const claim = monthlyClaims(state).get(month);
-    comparison.replaceChildren(p(`${statusLabel(current)} ／ ${comparisonLabel(current, priorMonth)}`, 'muted'), cashMetrics(current, priorMonth));
-    due.replaceChildren(el('h2', '', '親への未請求額'), el('strong', 'amount', yen(claim?.needsReview ? null : claim?.due)),
-      ...[claim?.needsReview && p('請求済み額の確認が必要です。', 'muted'),
-      claim?.due < 0 && p('返金・減額訂正', 'muted'), claim && claimGaps(claim),
-      el('div', 'actions', button('請求を確認', () => selectBillingMonth(month)))].filter(Boolean));
+    const claim = claims.get(month);
+    comparison.replaceChildren(p(`${monthLabel(month)} ／ ${statusLabel(current)} ／ ${comparisonLabel(current, priorMonth)}`, 'muted'), cashMetrics(current, priorMonth));
+    billing.replaceChildren(billingFocus('親への未請求額', claim,
+      button('請求を確認', () => selectBillingMonth(month), 'claim-action')), lastBill);
   };
   select.onchange = () => { selectedMonth = select.value; updateMonth(); };
   updateMonth();
-  view.append(homeActions(), hero, monthly, grid(due, updated));
+  view.append(monthBar, billing, homeActions(), updated, monthly, hero);
 }
 function claimHistory(month) {
   const items = month === undefined ? [...state.claims, ...(state.monthlyEvents ?? [])] : month.history;
@@ -213,7 +250,11 @@ function renderClaims() {
     groups.get(item.large).push(item);
   }
   for (const [label, rows] of groups) {
-    const section = el('details', '', el('summary', '', label));
+    let subtotal = null;
+    try { if (rows.every(item => item.delta != null)) subtotal = sum(rows.map(item => item.delta)); }
+    catch { /* Individual amounts remain available if the group total exceeds the safe range. */ }
+    const section = el('details', 'claim-group', el('summary', '', el('span', '', label),
+      el('strong', 'number', yen(subtotal))));
     for (const item of rows) section.append(row(item.middle, yen(item.delta),
       `累計 ${yen(item.amount)} ／ 請求済み ${yen(item.baseline)}${item.delta < 0 ? ' ／ 返金・減額訂正' : ''}`));
     details.append(section);
@@ -237,23 +278,25 @@ function renderClaims() {
       return entry;
     }) : [empty('基準額修正履歴はまだありません。')]));
   const overview = card('月別請求状況');
+  overview.classList.add('billing-overview');
   for (const key of [...new Set([localMonth(), month, ...months.keys()])].sort().reverse()) {
     const item = months.get(key);
     const link = button(monthLabel(key), () => selectBillingMonth(key));
     if (key === month) link.setAttribute('aria-current', 'true');
     overview.append(row(link, yen(item?.needsReview ? null : item?.due), billingStatus(item)));
   }
-  view.append(card(null, el('div', 'hd month-heading', el('h2', '', monthLabel(month)), selector)),
-    homeActions(month),
-    card('未請求額', el('strong', 'amount', yen(claim?.needsReview ? null : claim?.due)),
-      p(billingStatus(claim), 'muted'),
-      claim?.due < 0 && billingStatus(claim) !== '返金・減額訂正' && p('保存済み集計に返金・減額訂正あり', 'muted'),
-      el('div', 'grid', metric('請求対象累計額', claim?.total), metric(claim?.needsReview ? '旧基準額（要確認）' : '請求済み金額', claim?.baseline)),
-      row('最終取得日時', date(claim?.at)), row('最終請求確定日時', date(claim?.lastConfirmed)),
-      claim?.needsReview && p('実際の請求済み額を確認し、この月の金額を修正してください。', 'muted'),
-      claim && claimGaps(claim),
-      el('div', 'actions', confirm, full, manual, button('対象カテゴリーを設定', () => go('settings')))),
-    grid(details, history), corrections, overview);
+  const monthBar = el('div', 'month-toolbar', el('label', '', '対象年月'), selector);
+  monthBar.querySelector('label').htmlFor = selector.id;
+  const focus = billingFocus('未請求額', claim, confirm);
+  confirm.classList.add('claim-action');
+  const recent = recentBillCard('前回の請求（対象月）', latestConfirmedBill(state, month));
+  const management = card('請求済み額の管理',
+    p('請求確定とは別に、記録上の請求済み額を調整します。', 'muted'),
+    el('div', 'actions', full, manual, button('対象カテゴリーを設定', () => go('settings'))));
+  const updated = el('div', 'data-freshness', p('最新の請求データ取得', 'muted'),
+    el('strong', 'number', date(claim?.at)));
+  view.append(monthBar, el('div', 'billing-grid', focus, recent), homeActions(month),
+    updated, grid(details, history), overview, management, corrections);
 }
 
 function openImportRestore(item, side) {
@@ -331,7 +374,7 @@ function renderSettings({ attempts }) {
       p(`このアプリの保存データ量（UTF-8換算） ${new Intl.NumberFormat('ja-JP').format(new Blob([saved ?? '']).size)} バイト`, 'muted'),
       el('div', 'actions', button('JSONバックアップ', () => download()),
         preMonthlyBackup(backup) && button('移行前のJSONを保存', () => download(preMonthlyBackup(backup), 'finance-before-monthly')), button('JSON復元', openRestore), button('データ初期化', openReset, 'danger'))),
-    card('アプリ情報', p('資産台帳 1.2 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
+    card('アプリ情報', p('資産台帳 1.3 ／ マネーフォワード ME の Muse JSON に対応', 'muted'),
       el('div', 'actions', button('Muse用プロンプト', openPrompt)))));
 }
 function updateTheme() {

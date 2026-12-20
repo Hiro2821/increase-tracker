@@ -606,6 +606,22 @@ export function monthlyClaims(state, { legacyPolicy = false } = {}) {
   }));
 }
 
+// Display only actual confirmation records, never baseline resets or corrections.
+// Legacy multi-month bills have one total; the amount for each month is unknown.
+export function latestConfirmedBill(state, month) {
+  const events = month === undefined
+    ? [...state.claims, ...(state.monthlyEvents ?? [])]
+    : (monthlyClaims(state).get(month)?.history ?? []);
+  let latest = null;
+  for (const item of events) {
+    if (item.kind !== 'bill') continue;
+    if (latest && Date.parse(item.at) < Date.parse(latest.at)) continue;
+    const months = item.month ? [item.month] : [...new Set(item.rows.map(row => row.month))].sort();
+    latest = { at: item.at, amount: item.due ?? null, months };
+  }
+  return latest;
+}
+
 export function makeMonthlyEvent(state, month, kind, at, input) {
   return buildMonthlyEvent(state, month, kind, at, input);
 }
